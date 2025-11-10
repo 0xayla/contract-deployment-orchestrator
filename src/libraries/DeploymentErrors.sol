@@ -3,35 +3,66 @@ pragma solidity ^0.8.19;
 
 /**
  * @title DeploymentErrors
- * @dev Library containing custom errors for the deployment orchestrator
+ * @dev Custom errors for deployment orchestration
  */
 library DeploymentErrors {
-    error BatchAlreadyExists(string batchId);
-    error BatchNotFound(string batchId);
-    error BatchAlreadyExecuted(string batchId);
-    error BatchNotExecuted(string batchId);
+    /**
+     * @dev Thrown when a circular dependency is detected
+     */
+    error CircularDependency(string contractName);
+    
+    /**
+     * @dev Thrown when a contract dependency is not found
+     */
+    error DependencyNotFound(string dependency);
+    
+    /**
+     * @dev Thrown when deployment fails
+     */
+    error DeploymentFailed(string contractName);
+    
+    /**
+     * @dev Thrown when trying to deploy with invalid parameters
+     */
+    error InvalidDeploymentParameters();
+    
+    /**
+     * @dev Thrown when dependency resolution fails
+     */
+    error DependencyResolutionFailed();
+    
+    /**
+     * @dev Thrown when contract name is empty
+     */
+    error EmptyContractName();
+    
+    /**
+     * @dev Thrown when zero address is provided where valid address expected
+     */
+    error ZeroAddress();
+    
+    /**
+     * @dev Thrown when trying to register a contract that already exists
+     */
+    error ContractAlreadyExists(string contractName);
+    
+    /**
+     * @dev Thrown when trying to access a contract that doesn't exist
+     */
     error ContractNotFound(string contractName);
-    error ContractAlreadyDeployed(string contractName);
-    error DependencyNotResolved(string contractName, string dependency);
-    error CircularDependencyDetected(string[] cyclePath);
-    error DeploymentFailed(string contractName, string reason);
-    error InvalidBytecode(string contractName);
-    error InvalidConstructorArgs(string contractName);
-    error UnauthorizedAccess(address caller);
-    error RollbackFailed(string contractName, string reason);
-    error EmptyBatch(string batchId);
-    error InvalidDependencyGraph();
-}
-
-/**
- * @title DeploymentConstants
- * @dev Library containing constants used throughout the deployment system
- */
-library DeploymentConstants {
-    uint256 internal constant MAX_CONTRACTS_PER_BATCH = 50;
-    uint256 internal constant MAX_DEPENDENCIES_PER_CONTRACT = 10;
-    uint256 internal constant MAX_BATCH_ID_LENGTH = 32;
-    uint256 internal constant MAX_CONTRACT_NAME_LENGTH = 64;
-    bytes32 internal constant DEPLOYMENT_ROLE = keccak256("DEPLOYMENT_ROLE");
-    bytes32 internal constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
+    
+    /**
+     * @dev Thrown when unauthorized access is attempted
+     */
+    error Unauthorized();
+    
+    /**
+     * @dev Thrown when deployment is already in progress
+     */
+    error DeploymentInProgress();
+    
+    /**
+     * @dev Thrown when no deployment is in progress
+     */
+    error NoDeploymentInProgress();
 }
