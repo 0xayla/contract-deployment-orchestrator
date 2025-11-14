@@ -1,241 +1,174 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-import "../interfaces/IDependencyResolver.sol";
 import "./DeploymentErrors.sol";
 
 /**
  * @title DependencyResolver
- * @dev Library for resolving deployment order based on contract dependencies
+ * @dev Library for resolving deployment dependencies using topological sorting
  */
 library DependencyResolver {
-    /**
-     * @dev Represents a contract in the dependency graph
-     */
-    struct ContractNode {
-        string name;
-        address deployedAddress;
-        string[] dependencies;
-        bool visited;
-        bool inStack;
-        bool deployed;
-    }
-
-    /**
-     * @dev Dependency graph state
-     */
     struct DependencyGraph {
-        mapping(string => ContractNode) nodes;
-        string[] contractNames;
-        mapping(string => uint256) nameToIndex;
-        bool initialized;
+        mapping(string => string[]) dependencies;
+        mapping(string => uint256) inDegree;
+        string[] contracts;
+        bool isInitialized;
     }
 
     /**
-     * @dev Initialize the dependency graph with contract definitions
-     * @param graph The dependency graph storage
+     * @dev Initialize the dependency graph
+     * @param graph The dependency graph to initialize
      * @param contractNames Array of contract names
-     * @param dependencies Array of dependency arrays for each contract
      */
-    function initializeGraph(
+    function initialize(
         DependencyGraph storage graph,
-        string[] memory contractNames,
-        string[][] memory dependencies
+        string[] memory contractNames
     ) internal {
-        if (contractNames.length != dependencies.length) {
-            revert DeploymentErrors.InvalidDependencyConfiguration();
-        }
-
-        // Clear existing data
-        for (uint256 i = 0; i < graph.contractNames.length; i++) {
-            delete graph.nodes[graph.contractNames[i]];
-            delete graph.nameToIndex[graph.contractNames[i]];
-        }
-        delete graph.contractNames;
-
-        // Initialize nodes
+        require(!graph.isInitialized, DeploymentErrors.ALREADY_INITIALIZED);
+        
+        // Clear existing data if any
+        delete graph.contracts;
+        
         for (uint256 i = 0; i < contractNames.length; i++) {
-            string memory contractName = contractNames[i];
-            
-            graph.nodes[contractName] = ContractNode({
-                name: contractName,
-                deployedAddress: address(0),
-                dependencies: dependencies[i],
-                visited: false,
-                inStack: false,
-                deployed: false
-            });
-            
-            graph.contractNames.push(contractName);
-            graph.nameToIndex[contractName] = i;
+            graph.contracts.push(contractNames[i]);
+            graph.inDegree[contractNames[i]] = 0;
         }
-
-        graph.initialized = true;
+        
+        graph.isInitialized = true;
     }
 
     /**
-     * @dev Resolve deployment order using topological sort
+     * @dev Add a dependency relationship
      * @param graph The dependency graph
-     * @return orderedContracts Array of contract names in deployment order
+     * @param dependent The contract that depends on another
+     * @param dependency The contract that is depended upon
+     */
+    function addDependency(
+        DependencyGraph storage graph,
+        string memory dependent,
+        string memory dependency
+    ) internal {
+        require(graph.isInitialized, DeploymentErrors.NOT_INITIALIZED);
+        
+        // Check if dependency already exists to avoid duplicates
+        string[] storage deps = graph.dependencies[dependent];
+        for (uint256 i = 0; i < deps.length; i++) {
+            if (keccak256(bytes(deps[i])) == keccak256(bytes(dependency))) {
+                return; // Dependency already exists
+            }
+        }
+        
+        graph.dependencies[dependent].push(dependency);
+        graph.inDegree[dependency]++;
+    }
+
+    /**
+     * @dev Resolve deployment order using Kahn's algorithm
+     * @param graph The dependency graph
+     * @return deploymentOrder Array of contract names in deployment order
      */
     function resolveDeploymentOrder(
         DependencyGraph storage graph
-    ) internal view returns (string[] memory orderedContracts) {
-        if (!graph.initialized) {
-            revert DeploymentErrors.GraphNotInitialized();
-        }
-
-        // Validate all dependencies exist
-        _validateDependencies(graph);
-
-        // Perform topological sort with cycle detection
-        string[] memory result = new string[](graph.contractNames.length);
-        uint256 resultIndex = 0;
+    ) internal view returns (string[] memory deploymentOrder) {
+        require(graph.isInitialized, DeploymentErrors.NOT_INITIALIZED);
         
-        // Create temporary visited tracking
-        mapping(string => bool) visited;
-        mapping(string => bool) inStack;
-        
-        for (uint256 i = 0; i < graph.contractNames.length; i++) {
-            string memory contractName = graph.contractNames[i];
-            if (!visited[contractName]) {
-                resultIndex = _topologicalSortUtil(
-                    graph,
-                    contractName,
-                    visited,
-                    inStack,
-                    result,
-                    resultIndex
-                );
-            }
-        }
-
-        // Reverse the result array for correct deployment order
-        orderedContracts = new string[](graph.contractNames.length);
-        for (uint256 i = 0; i < graph.contractNames.length; i++) {
-            orderedContracts[i] = result[graph.contractNames.length - 1 - i];
-        }
-
-        return orderedContracts;
-    }
-
-    /**
-     * @dev Mark a contract as deployed and store its address
-     * @param graph The dependency graph
-     * @param contractName Name of the deployed contract
-     * @param deployedAddress Address of the deployed contract
-     */
-    function markDeployed(
-        DependencyGraph storage graph,
-        string memory contractName,
-        address deployedAddress
-    ) internal {
-        if (bytes(graph.nodes[contractName].name).length == 0) {
-            revert DeploymentErrors.ContractNotFound(contractName);
+        uint256 contractCount = graph.contracts.length;
+        if (contractCount == 0) {
+            return new string[](0);
         }
         
-        graph.nodes[contractName].deployedAddress = deployedAddress;
-        graph.nodes[contractName].deployed = true;
-    }
-
-    /**
-     * @dev Get deployed address of a contract
-     * @param graph The dependency graph
-     * @param contractName Name of the contract
-     * @return deployedAddress Address of the deployed contract
-     */
-    function getDeployedAddress(
-        DependencyGraph storage graph,
-        string memory contractName
-    ) internal view returns (address deployedAddress) {
-        ContractNode storage node = graph.nodes[contractName];
-        if (bytes(node.name).length == 0) {
-            revert DeploymentErrors.ContractNotFound(contractName);
-        }
+        // Create working copies to avoid modifying storage
+        string[] memory queue = new string[](contractCount);
+        uint256 queueStart = 0;
+        uint256 queueEnd = 0;
         
-        return node.deployedAddress;
-    }
-
-    /**
-     * @dev Check if all dependencies of a contract are deployed
-     * @param graph The dependency graph
-     * @param contractName Name of the contract to check
-     * @return ready True if all dependencies are deployed
-     */
-    function areDependenciesReady(
-        DependencyGraph storage graph,
-        string memory contractName
-    ) internal view returns (bool ready) {
-        ContractNode storage node = graph.nodes[contractName];
-        
-        for (uint256 i = 0; i < node.dependencies.length; i++) {
-            string memory dependency = node.dependencies[i];
-            if (!graph.nodes[dependency].deployed) {
-                return false;
+        // Initialize queue with contracts that have no dependencies
+        for (uint256 i = 0; i < contractCount; i++) {
+            if (graph.inDegree[graph.contracts[i]] == 0) {
+                queue[queueEnd] = graph.contracts[i];
+                queueEnd++;
             }
         }
         
-        return true;
-    }
-
-    /**
-     * @dev Validate that all dependencies exist in the graph
-     * @param graph The dependency graph
-     */
-    function _validateDependencies(
-        DependencyGraph storage graph
-    ) private view {
-        for (uint256 i = 0; i < graph.contractNames.length; i++) {
-            string memory contractName = graph.contractNames[i];
-            ContractNode storage node = graph.nodes[contractName];
+        deploymentOrder = new string[](contractCount);
+        uint256 orderIndex = 0;
+        
+        // Create a working copy of inDegree for processing
+        mapping(string => uint256) workingInDegree;
+        for (uint256 i = 0; i < contractCount; i++) {
+            workingInDegree[graph.contracts[i]] = graph.inDegree[graph.contracts[i]];
+        }
+        
+        while (queueStart < queueEnd) {
+            string memory current = queue[queueStart];
+            queueStart++;
             
-            for (uint256 j = 0; j < node.dependencies.length; j++) {
-                string memory dependency = node.dependencies[j];
-                if (bytes(graph.nodes[dependency].name).length == 0) {
-                    revert DeploymentErrors.DependencyNotFound(contractName, dependency);
+            deploymentOrder[orderIndex] = current;
+            orderIndex++;
+            
+            // Process all dependencies of current contract
+            string[] storage deps = graph.dependencies[current];
+            for (uint256 i = 0; i < deps.length; i++) {
+                string memory dep = deps[i];
+                workingInDegree[dep]--;
+                
+                if (workingInDegree[dep] == 0) {
+                    queue[queueEnd] = dep;
+                    queueEnd++;
                 }
             }
         }
+        
+        // Check for circular dependencies
+        if (orderIndex != contractCount) {
+            revert(DeploymentErrors.CIRCULAR_DEPENDENCY);
+        }
+        
+        return deploymentOrder;
     }
 
     /**
-     * @dev Utility function for topological sort with cycle detection
+     * @dev Check if a contract exists in the graph
+     * @param graph The dependency graph
+     * @param contractName The contract name to check
+     * @return exists True if the contract exists in the graph
      */
-    function _topologicalSortUtil(
+    function contractExists(
         DependencyGraph storage graph,
-        string memory contractName,
-        mapping(string => bool) storage visited,
-        mapping(string => bool) storage inStack,
-        string[] memory result,
-        uint256 resultIndex
-    ) private view returns (uint256 newResultIndex) {
-        visited[contractName] = true;
-        inStack[contractName] = true;
-        
-        ContractNode storage node = graph.nodes[contractName];
-        
-        // Visit all dependencies first
-        for (uint256 i = 0; i < node.dependencies.length; i++) {
-            string memory dependency = node.dependencies[i];
-            
-            if (inStack[dependency]) {
-                revert DeploymentErrors.CircularDependency(contractName, dependency);
-            }
-            
-            if (!visited[dependency]) {
-                resultIndex = _topologicalSortUtil(
-                    graph,
-                    dependency,
-                    visited,
-                    inStack,
-                    result,
-                    resultIndex
-                );
+        string memory contractName
+    ) internal view returns (bool exists) {
+        for (uint256 i = 0; i < graph.contracts.length; i++) {
+            if (keccak256(bytes(graph.contracts[i])) == keccak256(bytes(contractName))) {
+                return true;
             }
         }
-        
-        inStack[contractName] = false;
-        result[resultIndex] = contractName;
-        return resultIndex + 1;
+        return false;
+    }
+
+    /**
+     * @dev Get all dependencies of a contract
+     * @param graph The dependency graph
+     * @param contractName The contract name
+     * @return dependencies Array of dependency names
+     */
+    function getDependencies(
+        DependencyGraph storage graph,
+        string memory contractName
+    ) internal view returns (string[] memory dependencies) {
+        return graph.dependencies[contractName];
+    }
+
+    /**
+     * @dev Reset the dependency graph
+     * @param graph The dependency graph to reset
+     */
+    function reset(DependencyGraph storage graph) internal {
+        for (uint256 i = 0; i < graph.contracts.length; i++) {
+            string memory contractName = graph.contracts[i];
+            delete graph.dependencies[contractName];
+            delete graph.inDegree[contractName];
+        }
+        delete graph.contracts;
+        graph.isInitialized = false;
     }
 }

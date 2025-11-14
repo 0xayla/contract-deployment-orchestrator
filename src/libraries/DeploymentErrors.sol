@@ -3,66 +3,40 @@ pragma solidity ^0.8.19;
 
 /**
  * @title DeploymentErrors
- * @dev Custom errors for deployment orchestration
+ * @dev Library containing all error messages for the deployment orchestrator
  */
 library DeploymentErrors {
-    /**
-     * @dev Thrown when a circular dependency is detected
-     */
-    error CircularDependency(string contractName);
+    // Orchestrator errors
+    string internal constant DEPLOYMENT_FAILED = "Deployment failed";
+    string internal constant INVALID_DEPLOYMENT_DATA = "Invalid deployment data";
+    string internal constant DEPLOYMENT_IN_PROGRESS = "Deployment already in progress";
+    string internal constant NO_DEPLOYMENT_IN_PROGRESS = "No deployment in progress";
+    string internal constant UNAUTHORIZED_CALLER = "Unauthorized caller";
+    string internal constant DEPLOYMENT_ALREADY_COMPLETED = "Deployment already completed";
+    string internal constant ROLLBACK_FAILED = "Rollback operation failed";
+    string internal constant INVALID_CONTRACT_INDEX = "Invalid contract index";
     
-    /**
-     * @dev Thrown when a contract dependency is not found
-     */
-    error DependencyNotFound(string dependency);
+    // Dependency resolver errors
+    string internal constant CIRCULAR_DEPENDENCY = "Circular dependency detected";
+    string internal constant INVALID_DEPENDENCY = "Invalid dependency";
+    string internal constant DEPENDENCY_NOT_FOUND = "Dependency not found";
+    string internal constant ALREADY_INITIALIZED = "Graph already initialized";
+    string internal constant NOT_INITIALIZED = "Graph not initialized";
+    string internal constant CONTRACT_NOT_FOUND = "Contract not found in graph";
+    string internal constant EMPTY_CONTRACT_NAME = "Contract name cannot be empty";
+    string internal constant DUPLICATE_CONTRACT = "Contract already exists";
     
-    /**
-     * @dev Thrown when deployment fails
-     */
-    error DeploymentFailed(string contractName);
+    // Address registry errors
+    string internal constant ADDRESS_ZERO = "Address cannot be zero";
+    string internal constant ADDRESS_ALREADY_REGISTERED = "Address already registered";
+    string internal constant ADDRESS_NOT_REGISTERED = "Address not registered";
+    string internal constant REGISTRY_LOCKED = "Registry is locked";
+    string internal constant INVALID_REGISTRY_STATE = "Invalid registry state";
+    string internal constant BATCH_OPERATION_FAILED = "Batch operation failed";
     
-    /**
-     * @dev Thrown when trying to deploy with invalid parameters
-     */
-    error InvalidDeploymentParameters();
-    
-    /**
-     * @dev Thrown when dependency resolution fails
-     */
-    error DependencyResolutionFailed();
-    
-    /**
-     * @dev Thrown when contract name is empty
-     */
-    error EmptyContractName();
-    
-    /**
-     * @dev Thrown when zero address is provided where valid address expected
-     */
-    error ZeroAddress();
-    
-    /**
-     * @dev Thrown when trying to register a contract that already exists
-     */
-    error ContractAlreadyExists(string contractName);
-    
-    /**
-     * @dev Thrown when trying to access a contract that doesn't exist
-     */
-    error ContractNotFound(string contractName);
-    
-    /**
-     * @dev Thrown when unauthorized access is attempted
-     */
-    error Unauthorized();
-    
-    /**
-     * @dev Thrown when deployment is already in progress
-     */
-    error DeploymentInProgress();
-    
-    /**
-     * @dev Thrown when no deployment is in progress
-     */
-    error NoDeploymentInProgress();
+    // General errors
+    string internal constant INVALID_INPUT = "Invalid input parameters";
+    string internal constant OPERATION_NOT_ALLOWED = "Operation not allowed";
+    string internal constant INSUFFICIENT_GAS = "Insufficient gas for operation";
+    string internal constant CONTRACT_SIZE_EXCEEDED = "Contract size limit exceeded";
 }
