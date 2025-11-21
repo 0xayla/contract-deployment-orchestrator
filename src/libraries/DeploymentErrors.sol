@@ -1,41 +1,49 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.19;
+pragma solidity ^0.8.0;
 
 /**
  * @title DeploymentErrors
- * @dev Library containing custom errors for deployment operations
+ * @notice Custom error definitions for deployment orchestration
  */
 library DeploymentErrors {
-    /// @dev Thrown when a circular dependency is detected
-    error CircularDependencyDetected(string contractName);
+    // Access control errors
+    error UnauthorizedAccess(address caller);
+    error OrchestratorLocked();
     
-    /// @dev Thrown when a contract dependency is not found
-    error DependencyNotFound(string contractName, string dependency);
+    // Contract validation errors
+    error InvalidContractName(string name);
+    error InvalidBytecode();
+    error ContractAlreadyExists(string name);
+    error ContractNotFound(string name);
     
-    /// @dev Thrown when deployment of a contract fails
-    error DeploymentFailed(string contractName, string reason);
+    // Dependency errors
+    error CircularDependency(string contractName);
+    error DependencyNotDeployed(string dependencyName);
+    error InvalidDependency(string dependency);
     
-    /// @dev Thrown when trying to deploy a contract that's already deployed
-    error ContractAlreadyDeployed(string contractName, address existingAddress);
+    // Deployment errors
+    error DeploymentFailed(string contractName);
+    error DeploymentSequenceFailed(string reason);
+    error NoContractsTodeploy();
+    error DeploymentInProgress();
+    error DeploymentNotStarted();
     
-    /// @dev Thrown when an invalid deployment configuration is provided
-    error InvalidDeploymentConfig(string reason);
+    // State errors
+    error InvalidStateTransition(uint8 from, uint8 to);
+    error StateAlreadyInitialized();
     
-    /// @dev Thrown when address injection fails
-    error AddressInjectionFailed(string contractName, string targetContract);
+    // Rollback errors
+    error RollbackFailed(string reason);
+    error NothingToRollback();
+    error RollbackNotSupported();
     
-    /// @dev Thrown when trying to access a non-existent checkpoint
-    error CheckpointNotFound(bytes32 checkpointId);
+    // Registry errors
+    error AddressNotSet(string name);
+    error InvalidAddress(address addr);
+    error RegistryFull();
     
-    /// @dev Thrown when rollback operation fails
-    error RollbackFailed(bytes32 checkpointId, string reason);
-    
-    /// @dev Thrown when trying to rollback to an invalid state
-    error InvalidRollbackTarget(bytes32 checkpointId);
-    
-    /// @dev Thrown when deployment orchestration is in an invalid state
-    error InvalidOrchestratorState(string currentState);
-    
-    /// @dev Thrown when unauthorized access is attempted
-    error UnauthorizedAccess(address caller, address required);
+    // General errors
+    error InvalidInput(string parameter);
+    error OperationNotAllowed(string operation);
+    error InsufficientGas();
 }

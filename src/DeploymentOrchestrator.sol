@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.19;
+pragma solidity ^0.8.0;
 
 import "./interfaces/IDeploymentOrchestrator.sol";
 import "./interfaces/IDependencyResolver.sol";
@@ -7,222 +7,230 @@ import "./interfaces/IAddressRegistry.sol";
 import "./interfaces/IRollbackManager.sol";
 import "./interfaces/IDeploymentState.sol";
 import "./libraries/DeploymentErrors.sol";
+import "./libraries/DependencyResolver.sol";
+import "./libraries/AddressRegistry.sol";
+import "./libraries/RollbackManager.sol";
+import "./libraries/DeploymentState.sol";
 
 /**
  * @title DeploymentOrchestrator
- * @dev Main orchestrator contract for managing complex multi-contract deployment sequences
+ * @notice Manages complex multi-contract deployment sequences with dependency resolution
  */
 contract DeploymentOrchestrator is IDeploymentOrchestrator {
-    using DeploymentErrors for string;
+    using DependencyResolver for DependencyResolver.DependencyGraph;
+    using AddressRegistry for AddressRegistry.Registry;
+    using RollbackManager for RollbackManager.RollbackData;
+    using DeploymentState for DeploymentState.State;
 
-    IDependencyResolver public dependencyResolver;
-    IAddressRegistry public addressRegistry;
-    IRollbackManager public rollbackManager;
-    IDeploymentState public deploymentState;
-
-    mapping(bytes32 => DeploymentConfig) private deploymentConfigs;
-    mapping(address => bool) public authorizedDeployers;
-    address public owner;
-
+    DependencyResolver.DependencyGraph private _dependencyGraph;
+    AddressRegistry.Registry private _addressRegistry;
+    RollbackManager.RollbackData private _rollbackData;
+    DeploymentState.State private _deploymentState;
+    
+    address private _owner;
+    bool private _locked;
+    
+    // Gas optimization: cache deployment order to avoid recalculation
+    string[] private _cachedDeploymentOrder;
+    bool private _orderCached;
+    
     modifier onlyOwner() {
-        if (msg.sender != owner) revert DeploymentErrors.Unauthorized(msg.sender);
-        _;
-    }
-
-    modifier onlyAuthorized() {
-        if (!authorizedDeployers[msg.sender] && msg.sender != owner) {
-            revert DeploymentErrors.Unauthorized(msg.sender);
+        if (msg.sender != _owner) {
+            revert DeploymentErrors.UnauthorizedAccess(msg.sender);
         }
         _;
     }
-
-    constructor(
-        address _dependencyResolver,
-        address _addressRegistry,
-        address _rollbackManager,
-        address _deploymentState
-    ) {
-        if (_dependencyResolver == address(0)) revert DeploymentErrors.InvalidAddress("dependencyResolver");
-        if (_addressRegistry == address(0)) revert DeploymentErrors.InvalidAddress("addressRegistry");
-        if (_rollbackManager == address(0)) revert DeploymentErrors.InvalidAddress("rollbackManager");
-        if (_deploymentState == address(0)) revert DeploymentErrors.InvalidAddress("deploymentState");
-
-        dependencyResolver = IDependencyResolver(_dependencyResolver);
-        addressRegistry = IAddressRegistry(_addressRegistry);
-        rollbackManager = IRollbackManager(_rollbackManager);
-        deploymentState = IDeploymentState(_deploymentState);
-        owner = msg.sender;
-        authorizedDeployers[msg.sender] = true;
+    
+    modifier notLocked() {
+        if (_locked) {
+            revert DeploymentErrors.OrchestratorLocked();
+        }
+        _;
+    }
+    
+    modifier validContractName(string memory name) {
+        if (bytes(name).length == 0) {
+            revert DeploymentErrors.InvalidContractName(name);
+        }
+        _;
     }
 
-    /**
-     * @dev Register a deployment configuration
-     */
-    function registerDeployment(
-        bytes32 deploymentId,
-        DeploymentConfig calldata config
-    ) external onlyAuthorized {
-        if (deploymentId == bytes32(0)) revert DeploymentErrors.InvalidDeploymentId();
-        if (config.contractNames.length == 0) revert DeploymentErrors.EmptyDeploymentConfig();
-        if (config.contractNames.length != config.bytecodes.length) {
-            revert DeploymentErrors.ConfigLengthMismatch();
+    constructor() {
+        _owner = msg.sender;
+        _deploymentState.initialize();
+        emit OrchestratorInitialized(msg.sender);
+    }
+    
+    function addContract(
+        string memory contractName,
+        bytes memory bytecode,
+        string[] memory dependencies
+    ) external onlyOwner notLocked validContractName(contractName) {
+        // Validate bytecode is not empty
+        if (bytecode.length == 0) {
+            revert DeploymentErrors.InvalidBytecode();
         }
-
-        // Validate that deployment doesn't already exist or is not in progress
-        IDeploymentState.DeploymentStatus status = deploymentState.getDeploymentStatus(deploymentId);
-        if (status == IDeploymentState.DeploymentStatus.InProgress) {
-            revert DeploymentErrors.DeploymentInProgress(deploymentId);
-        }
-        if (status == IDeploymentState.DeploymentStatus.Completed) {
-            revert DeploymentErrors.DeploymentAlreadyCompleted(deploymentId);
-        }
-
-        deploymentConfigs[deploymentId] = config;
-        deploymentState.setDeploymentStatus(deploymentId, IDeploymentState.DeploymentStatus.Registered);
         
-        emit DeploymentRegistered(deploymentId, config.contractNames.length);
-    }
-
-    /**
-     * @dev Execute a deployment sequence
-     */
-    function executeDeployment(bytes32 deploymentId) external onlyAuthorized {
-        DeploymentConfig storage config = deploymentConfigs[deploymentId];
-        if (config.contractNames.length == 0) revert DeploymentErrors.DeploymentNotFound(deploymentId);
-
-        IDeploymentState.DeploymentStatus status = deploymentState.getDeploymentStatus(deploymentId);
-        if (status != IDeploymentState.DeploymentStatus.Registered) {
-            if (status == IDeploymentState.DeploymentStatus.InProgress) {
-                revert DeploymentErrors.DeploymentInProgress(deploymentId);
-            }
-            if (status == IDeploymentState.DeploymentStatus.Completed) {
-                revert DeploymentErrors.DeploymentAlreadyCompleted(deploymentId);
-            }
-            revert DeploymentErrors.InvalidDeploymentState(deploymentId);
+        // Check for duplicate contract
+        if (_deploymentState.hasContract(contractName)) {
+            revert DeploymentErrors.ContractAlreadyExists(contractName);
         }
-
-        deploymentState.setDeploymentStatus(deploymentId, IDeploymentState.DeploymentStatus.InProgress);
         
-        try this._executeDeploymentInternal(deploymentId, config) {
-            deploymentState.setDeploymentStatus(deploymentId, IDeploymentState.DeploymentStatus.Completed);
-            emit DeploymentCompleted(deploymentId);
-        } catch {
-            deploymentState.setDeploymentStatus(deploymentId, IDeploymentState.DeploymentStatus.Failed);
-            emit DeploymentFailed(deploymentId);
-            revert DeploymentErrors.DeploymentExecutionFailed(deploymentId);
-        }
+        // Add to dependency graph
+        _dependencyGraph.addContract(contractName, dependencies);
+        
+        // Store contract data
+        _deploymentState.addContract(contractName, bytecode);
+        
+        // Invalidate cached order since dependencies changed
+        _orderCached = false;
+        
+        emit ContractAdded(contractName, dependencies.length);
     }
-
-    /**
-     * @dev Internal deployment execution logic
-     */
-    function _executeDeploymentInternal(
-        bytes32 deploymentId,
-        DeploymentConfig memory config
-    ) external {
-        if (msg.sender != address(this)) revert DeploymentErrors.Unauthorized(msg.sender);
-
-        // Create checkpoint for potential rollback
-        rollbackManager.createCheckpoint(deploymentId);
-
-        // Resolve deployment order
-        string[] memory orderedNames = dependencyResolver.resolveDeploymentOrder(
-            config.contractNames,
-            config.dependencies
-        );
-
-        // Deploy contracts in resolved order
-        for (uint256 i = 0; i < orderedNames.length; i++) {
-            string memory contractName = orderedNames[i];
+    
+    function deployAll() external onlyOwner notLocked {
+        if (_deploymentState.getContractCount() == 0) {
+            revert DeploymentErrors.NoContractsTodeploy();
+        }
+        
+        _locked = true;
+        _deploymentState.startDeployment();
+        
+        try this._internalDeployAll() {
+            _deploymentState.completeDeployment();
+            emit DeploymentCompleted(_deploymentState.getContractCount());
+        } catch Error(string memory reason) {
+            _handleDeploymentFailure(reason);
+        } catch (bytes memory lowLevelData) {
+            _handleDeploymentFailure("Low-level deployment failure");
+        }
+        
+        _locked = false;
+    }
+    
+    function _internalDeployAll() external {
+        // This function is only callable by the contract itself during deployAll
+        require(msg.sender == address(this), "Internal function");
+        
+        string[] memory deploymentOrder = _getDeploymentOrder();
+        
+        for (uint256 i = 0; i < deploymentOrder.length; ) {
+            string memory contractName = deploymentOrder[i];
+            _deployContract(contractName);
             
-            // Find the bytecode for this contract
-            bytes memory bytecode;
-            bool found = false;
-            for (uint256 j = 0; j < config.contractNames.length; j++) {
-                if (keccak256(bytes(config.contractNames[j])) == keccak256(bytes(contractName))) {
-                    bytecode = config.bytecodes[j];
-                    found = true;
-                    break;
-                }
+            unchecked {
+                ++i;
             }
-            
-            if (!found) revert DeploymentErrors.ContractNotFound(contractName);
-            
-            // Deploy the contract
-            address deployedAddress = _deployContract(bytecode, contractName);
-            
-            // Register the deployed address
-            addressRegistry.setAddress(contractName, deployedAddress);
-            
-            emit ContractDeployed(deploymentId, contractName, deployedAddress);
         }
     }
-
-    /**
-     * @dev Deploy a single contract using CREATE2 for deterministic addresses
-     */
-    function _deployContract(bytes memory bytecode, string memory contractName) internal returns (address) {
-        bytes32 salt = keccak256(abi.encodePacked(contractName, block.timestamp));
+    
+    function _deployContract(string memory contractName) private {
+        bytes memory bytecode = _deploymentState.getBytecode(contractName);
+        
+        // Inject addresses of dependencies
+        bytes memory modifiedBytecode = _injectDependencies(contractName, bytecode);
+        
         address deployedAddress;
-        
         assembly {
-            deployedAddress := create2(0, add(bytecode, 0x20), mload(bytecode), salt)
+            deployedAddress := create(
+                0,
+                add(modifiedBytecode, 0x20),
+                mload(modifiedBytecode)
+            )
         }
         
         if (deployedAddress == address(0)) {
-            revert DeploymentErrors.ContractDeploymentFailed(contractName);
+            revert DeploymentErrors.DeploymentFailed(contractName);
         }
         
-        return deployedAddress;
-    }
-
-    /**
-     * @dev Rollback a failed deployment
-     */
-    function rollbackDeployment(bytes32 deploymentId) external onlyAuthorized {
-        IDeploymentState.DeploymentStatus status = deploymentState.getDeploymentStatus(deploymentId);
-        if (status != IDeploymentState.DeploymentStatus.Failed) {
-            revert DeploymentErrors.InvalidDeploymentState(deploymentId);
-        }
-
-        rollbackManager.executeRollback(deploymentId);
-        deploymentState.setDeploymentStatus(deploymentId, IDeploymentState.DeploymentStatus.RolledBack);
+        _addressRegistry.setAddress(contractName, deployedAddress);
+        _rollbackData.addDeployedContract(contractName, deployedAddress);
+        _deploymentState.markDeployed(contractName);
         
-        emit DeploymentRolledBack(deploymentId);
+        emit ContractDeployed(contractName, deployedAddress);
     }
-
-    /**
-     * @dev Add an authorized deployer
-     */
-    function addAuthorizedDeployer(address deployer) external onlyOwner {
-        if (deployer == address(0)) revert DeploymentErrors.InvalidAddress("deployer");
-        authorizedDeployers[deployer] = true;
-        emit AuthorizedDeployerAdded(deployer);
+    
+    function _injectDependencies(
+        string memory contractName,
+        bytes memory bytecode
+    ) private view returns (bytes memory) {
+        string[] memory dependencies = _dependencyGraph.getDependencies(contractName);
+        bytes memory modifiedBytecode = bytecode;
+        
+        for (uint256 i = 0; i < dependencies.length; ) {
+            string memory depName = dependencies[i];
+            address depAddress = _addressRegistry.getAddress(depName);
+            
+            if (depAddress == address(0)) {
+                revert DeploymentErrors.DependencyNotDeployed(depName);
+            }
+            
+            // Simple address injection (in practice, this would be more sophisticated)
+            modifiedBytecode = abi.encodePacked(modifiedBytecode, depAddress);
+            
+            unchecked {
+                ++i;
+            }
+        }
+        
+        return modifiedBytecode;
     }
-
-    /**
-     * @dev Remove an authorized deployer
-     */
-    function removeAuthorizedDeployer(address deployer) external onlyOwner {
-        authorizedDeployers[deployer] = false;
-        emit AuthorizedDeployerRemoved(deployer);
+    
+    function _getDeploymentOrder() private returns (string[] memory) {
+        if (!_orderCached) {
+            _cachedDeploymentOrder = _dependencyGraph.getDeploymentOrder();
+            _orderCached = true;
+        }
+        return _cachedDeploymentOrder;
     }
-
-    /**
-     * @dev Get deployment configuration
-     */
-    function getDeploymentConfig(bytes32 deploymentId) 
+    
+    function _handleDeploymentFailure(string memory reason) private {
+        _deploymentState.setFailed(reason);
+        
+        // Attempt rollback
+        try _rollbackData.rollback() {
+            emit DeploymentRolledBack(reason);
+        } catch {
+            emit RollbackFailed(reason);
+        }
+        
+        revert DeploymentErrors.DeploymentSequenceFailed(reason);
+    }
+    
+    function rollback() external onlyOwner {
+        _rollbackData.rollback();
+        _deploymentState.reset();
+        _addressRegistry.clear();
+        _orderCached = false;
+        
+        emit DeploymentRolledBack("Manual rollback");
+    }
+    
+    function getDeployedAddress(string memory contractName) 
         external 
         view 
-        returns (DeploymentConfig memory) 
+        returns (address) 
     {
-        return deploymentConfigs[deploymentId];
+        return _addressRegistry.getAddress(contractName);
     }
-
-    /**
-     * @dev Check if a deployment exists
-     */
-    function deploymentExists(bytes32 deploymentId) external view returns (bool) {
-        return deploymentConfigs[deploymentId].contractNames.length > 0;
+    
+    function getDeploymentOrder() external view returns (string[] memory) {
+        return _dependencyGraph.getDeploymentOrder();
+    }
+    
+    function isDeployed(string memory contractName) 
+        external 
+        view 
+        returns (bool) 
+    {
+        return _deploymentState.isDeployed(contractName);
+    }
+    
+    function getDeploymentStatus() 
+        external 
+        view 
+        returns (DeploymentState.Status) 
+    {
+        return _deploymentState.getStatus();
     }
 }
