@@ -1,47 +1,53 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
+/**
+ * @title DeploymentErrors
+ * @dev Custom errors for the deployment orchestrator system
+ */
 library DeploymentErrors {
-    // Access control errors
-    error Unauthorized(address caller);
-    
-    // Contract management errors
-    error InvalidContractId();
-    error ContractAlreadyExists(bytes32 contractId);
-    error ContractNotFound(bytes32 contractId);
-    error EmptyBytecode();
+    // Contract registration errors
+    error InvalidContractName();
+    error InvalidBytecode();
+    error ContractAlreadyRegistered(string name);
+    error ContractNotRegistered(string name);
     
     // Dependency errors
-    error CircularDependency(bytes32 contractId);
-    error DependencyNotFound(bytes32 dependency);
-    error DependencyNotDeployed(bytes32 dependency);
-    error InvalidDependencyList();
+    error CircularDependency(string contractA, string contractB);
+    error UnresolvedDependency(string contract_, string dependency);
+    error InvalidDependencyStructure();
+    error DependencyNotDeployed(string dependency);
     
-    // Deployment state errors
+    // Deployment errors
+    error DeploymentFailed(string contractName);
     error DeploymentInProgress();
-    error NoDeploymentInProgress();
-    error NoContractsToDeployment();
-    error DeploymentFailed(bytes32 contractId);
+    error DeploymentNotInProgress();
     error DeploymentAlreadyCompleted();
+    error InsufficientGas();
     
-    // Address injection errors
-    error AddressInjectionFailed(bytes32 contractId);
-    error AddressInjectionTimeout(bytes32 contractId);
-    error PlaceholderNotFound(bytes32 placeholder);
+    // Access control errors
+    error UnauthorizedAccess();
+    error InvalidAddress();
+    error ReentrantCall();
+    
+    // State errors
+    error InvalidState();
+    error StateTransitionFailed();
+    error ContractAlreadyDeployed(string name);
     
     // Rollback errors
     error RollbackFailed();
-    error RollbackNotAvailable();
-    error InvalidRollbackState();
+    error NoDeploymentToRollback();
+    error RollbackInProgress();
     
     // Registry errors
-    error AddressNotRegistered(bytes32 contractId);
-    error AddressAlreadyRegistered(bytes32 contractId);
-    error InvalidAddress();
+    error AddressNotSet(string name);
+    error RegistryFull();
+    error InvalidRegistryOperation();
     
     // General errors
     error InvalidInput();
-    error OperationNotPermitted();
-    error InsufficientGas();
-    error NoContractsToDeployment();
+    error OperationFailed();
+    error ContractSizeTooLarge();
+    error InvalidConstructorArgs();
 }
