@@ -6,197 +6,186 @@ import "./DeploymentErrors.sol";
 
 /**
  * @title DependencyResolver
- * @notice Optimized library for resolving contract deployment dependencies using Kahn's algorithm
- * @dev Uses memory-efficient data structures and iterative approach for better gas usage
+ * @dev Library for resolving deployment dependencies using optimized topological sorting
  */
 library DependencyResolver {
-    struct Node {
-        uint256 id;
-        uint256 inDegree;
-        bool visited;
-    }
+    using DependencyResolver for DependencyGraph;
 
-    struct Graph {
-        mapping(uint256 => Node) nodes;
-        mapping(uint256 => uint256[]) adjacencyList;
-        uint256[] nodeIds;
-        uint256 nodeCount;
+    struct DependencyGraph {
+        mapping(string => string[]) dependencies;
+        mapping(string => uint256) inDegree;
+        mapping(string => bool) registered;
+        string[] contracts;
+        uint256 contractCount;
     }
 
     /**
-     * @notice Resolves deployment order using optimized topological sort
-     * @param dependencies Array of dependency pairs [dependent, dependency]
-     * @return orderedIds Deployment order with dependencies first
+     * @dev Add a contract to the dependency graph
+     * @param graph The dependency graph
+     * @param contractName Name of the contract
      */
-    function resolveDependencies(uint256[2][] memory dependencies)
-        internal
-        pure
-        returns (uint256[] memory orderedIds)
-    {
-        if (dependencies.length == 0) {
-            return new uint256[](0);
+    function addContract(
+        DependencyGraph storage graph,
+        string memory contractName
+    ) internal {
+        if (graph.registered[contractName]) {
+            revert DeploymentErrors.DuplicateContract(contractName);
         }
-
-        Graph memory graph = _buildOptimizedGraph(dependencies);
-        return _topologicalSort(graph);
-    }
-
-    /**
-     * @notice Validates that dependency graph has no cycles
-     * @param dependencies Array of dependency pairs to validate
-     * @return isValid True if graph is acyclic
-     */
-    function validateNoCycles(uint256[2][] memory dependencies)
-        internal
-        pure
-        returns (bool isValid)
-    {
-        if (dependencies.length == 0) return true;
         
-        Graph memory graph = _buildOptimizedGraph(dependencies);
-        uint256[] memory result = _topologicalSort(graph);
+        graph.contracts.push(contractName);
+        graph.registered[contractName] = true;
+        graph.contractCount++;
+    }
+
+    /**
+     * @dev Add a dependency relationship between contracts
+     * @param graph The dependency graph
+     * @param contractName The contract that depends on another
+     * @param dependency The contract that contractName depends on
+     */
+    function addDependency(
+        DependencyGraph storage graph,
+        string memory contractName,
+        string memory dependency
+    ) internal {
+        if (!graph.registered[contractName] || !graph.registered[dependency]) {
+            revert DeploymentErrors.ContractNotRegistered();
+        }
         
-        // If topological sort returns fewer nodes than expected, there's a cycle
-        return result.length == graph.nodeCount;
+        // Check for self-dependency
+        if (keccak256(bytes(contractName)) == keccak256(bytes(dependency))) {
+            revert DeploymentErrors.SelfDependency(contractName);
+        }
+        
+        graph.dependencies[contractName].push(dependency);
+        graph.inDegree[dependency]++;
     }
 
     /**
-     * @notice Builds an optimized graph structure with pre-calculated in-degrees
-     * @param dependencies Array of dependency pairs
-     * @return graph Optimized graph structure
+     * @dev Resolve deployment order using optimized Kahn's algorithm
+     * @param graph The dependency graph
+     * @return deploymentOrder Array of contract names in deployment order
      */
-    function _buildOptimizedGraph(uint256[2][] memory dependencies)
-        private
-        pure
-        returns (Graph memory graph)
-    {
-        // First pass: collect unique nodes and count occurrences
-        mapping(uint256 => bool) seen;
-        uint256[] memory tempNodes = new uint256[](dependencies.length * 2);
-        uint256 uniqueCount = 0;
-
-        for (uint256 i = 0; i < dependencies.length; i++) {
-            uint256 dependent = dependencies[i][0];
-            uint256 dependency = dependencies[i][1];
-
-            if (!seen[dependent]) {
-                tempNodes[uniqueCount] = dependent;
-                seen[dependent] = true;
-                uniqueCount++;
-            }
-            if (!seen[dependency]) {
-                tempNodes[uniqueCount] = dependency;
-                seen[dependency] = true;
-                uniqueCount++;
-            }
+    function resolveDeploymentOrder(
+        DependencyGraph storage graph
+    ) internal view returns (string[] memory deploymentOrder) {
+        if (graph.contractCount == 0) {
+            return new string[](0);
         }
 
-        // Resize to actual unique count
-        graph.nodeIds = new uint256[](uniqueCount);
-        for (uint256 i = 0; i < uniqueCount; i++) {
-            graph.nodeIds[i] = tempNodes[i];
-            graph.nodes[tempNodes[i]] = Node({
-                id: tempNodes[i],
-                inDegree: 0,
-                visited: false
-            });
-        }
-        graph.nodeCount = uniqueCount;
-
-        // Second pass: build adjacency list and calculate in-degrees
-        for (uint256 i = 0; i < dependencies.length; i++) {
-            uint256 dependent = dependencies[i][0];
-            uint256 dependency = dependencies[i][1];
-
-            // Add edge: dependency -> dependent
-            graph.adjacencyList[dependency].push(dependent);
-            graph.nodes[dependent].inDegree++;
-        }
-    }
-
-    /**
-     * @notice Performs optimized topological sort using Kahn's algorithm
-     * @param graph Input graph structure
-     * @return result Topologically sorted node IDs
-     */
-    function _topologicalSort(Graph memory graph)
-        private
-        pure
-        returns (uint256[] memory result)
-    {
-        result = new uint256[](graph.nodeCount);
-        uint256 resultIndex = 0;
-
-        // Create queue with nodes having zero in-degree
-        uint256[] memory queue = new uint256[](graph.nodeCount);
+        // Create working copies for the algorithm
+        mapping(string => uint256) workingInDegree;
+        string[] memory queue = new string[](graph.contractCount);
         uint256 queueStart = 0;
         uint256 queueEnd = 0;
-
-        // Initialize queue with zero in-degree nodes
-        for (uint256 i = 0; i < graph.nodeCount; i++) {
-            uint256 nodeId = graph.nodeIds[i];
-            if (graph.nodes[nodeId].inDegree == 0) {
-                queue[queueEnd] = nodeId;
-                queueEnd++;
+        uint256 processedCount = 0;
+        
+        deploymentOrder = new string[](graph.contractCount);
+        
+        // Initialize working in-degrees and find initial nodes with no dependencies
+        for (uint256 i = 0; i < graph.contracts.length; i++) {
+            string memory contractName = graph.contracts[i];
+            workingInDegree[contractName] = graph.inDegree[contractName];
+            
+            if (workingInDegree[contractName] == 0) {
+                queue[queueEnd++] = contractName;
             }
         }
-
-        // Process queue
+        
+        // Process queue using Kahn's algorithm
         while (queueStart < queueEnd) {
-            uint256 currentNode = queue[queueStart];
-            queueStart++;
+            string memory current = queue[queueStart++];
+            deploymentOrder[processedCount++] = current;
             
-            result[resultIndex] = currentNode;
-            resultIndex++;
-
-            // Process all neighbors
-            uint256[] memory neighbors = graph.adjacencyList[currentNode];
-            for (uint256 i = 0; i < neighbors.length; i++) {
-                uint256 neighbor = neighbors[i];
-                graph.nodes[neighbor].inDegree--;
-                
-                if (graph.nodes[neighbor].inDegree == 0) {
-                    queue[queueEnd] = neighbor;
-                    queueEnd++;
+            // Reduce in-degree for all dependents
+            string[] memory deps = graph.dependencies[current];
+            for (uint256 i = 0; i < deps.length; i++) {
+                workingInDegree[deps[i]]--;
+                if (workingInDegree[deps[i]] == 0) {
+                    queue[queueEnd++] = deps[i];
                 }
             }
         }
-
-        // Check for cycles
-        if (resultIndex != graph.nodeCount) {
+        
+        // Check for circular dependencies
+        if (processedCount != graph.contractCount) {
             revert DeploymentErrors.CircularDependency();
+        }
+        
+        return deploymentOrder;
+    }
+
+    /**
+     * @dev Get all dependencies for a specific contract
+     * @param graph The dependency graph
+     * @param contractName Name of the contract
+     * @return dependencies Array of dependency names
+     */
+    function getDependencies(
+        DependencyGraph storage graph,
+        string memory contractName
+    ) internal view returns (string[] memory dependencies) {
+        if (!graph.registered[contractName]) {
+            revert DeploymentErrors.ContractNotRegistered();
+        }
+        return graph.dependencies[contractName];
+    }
+
+    /**
+     * @dev Check if a contract has any dependencies
+     * @param graph The dependency graph
+     * @param contractName Name of the contract
+     * @return hasDeps True if contract has dependencies
+     */
+    function hasDependencies(
+        DependencyGraph storage graph,
+        string memory contractName
+    ) internal view returns (bool hasDeps) {
+        if (!graph.registered[contractName]) {
+            return false;
+        }
+        return graph.dependencies[contractName].length > 0;
+    }
+
+    /**
+     * @dev Validate the entire dependency graph for consistency
+     * @param graph The dependency graph
+     * @return isValid True if graph is valid
+     */
+    function validateGraph(
+        DependencyGraph storage graph
+    ) internal view returns (bool isValid) {
+        // Try to resolve deployment order - will revert if circular dependencies exist
+        try this.resolveDeploymentOrder(graph) {
+            return true;
+        } catch {
+            return false;
         }
     }
 
     /**
-     * @notice Gets direct dependencies for a specific node
-     * @param nodeId Target node ID
-     * @param dependencies All dependency pairs
-     * @return deps Array of direct dependencies
+     * @dev Get the number of contracts in the graph
+     * @param graph The dependency graph
+     * @return count Number of registered contracts
      */
-    function getDirectDependencies(uint256 nodeId, uint256[2][] memory dependencies)
-        internal
-        pure
-        returns (uint256[] memory deps)
-    {
-        uint256 count = 0;
-        
-        // Count direct dependencies
-        for (uint256 i = 0; i < dependencies.length; i++) {
-            if (dependencies[i][0] == nodeId) {
-                count++;
-            }
+    function getContractCount(
+        DependencyGraph storage graph
+    ) internal view returns (uint256 count) {
+        return graph.contractCount;
+    }
+
+    /**
+     * @dev Clear all data from the dependency graph
+     * @param graph The dependency graph
+     */
+    function clear(DependencyGraph storage graph) internal {
+        for (uint256 i = 0; i < graph.contracts.length; i++) {
+            string memory contractName = graph.contracts[i];
+            delete graph.dependencies[contractName];
+            delete graph.inDegree[contractName];
+            delete graph.registered[contractName];
         }
-        
-        deps = new uint256[](count);
-        uint256 index = 0;
-        
-        // Collect direct dependencies
-        for (uint256 i = 0; i < dependencies.length; i++) {
-            if (dependencies[i][0] == nodeId) {
-                deps[index] = dependencies[i][1];
-                index++;
-            }
-        }
+        delete graph.contracts;
+        graph.contractCount = 0;
     }
 }

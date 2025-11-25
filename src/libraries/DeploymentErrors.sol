@@ -3,51 +3,58 @@ pragma solidity ^0.8.19;
 
 /**
  * @title DeploymentErrors
- * @dev Custom errors for the deployment orchestrator system
+ * @dev Custom error definitions for the deployment orchestrator system
  */
 library DeploymentErrors {
-    // Contract registration errors
-    error InvalidContractName();
-    error InvalidBytecode();
-    error ContractAlreadyRegistered(string name);
-    error ContractNotRegistered(string name);
+    // Dependency Resolution Errors
+    error CircularDependency();
+    error DuplicateContract(string contractName);
+    error ContractNotRegistered();
+    error SelfDependency(string contractName);
+    error InvalidDependencyChain(string from, string to);
+    error EmptyDependencyGraph();
     
-    // Dependency errors
-    error CircularDependency(string contractA, string contractB);
-    error UnresolvedDependency(string contract_, string dependency);
-    error InvalidDependencyStructure();
-    error DependencyNotDeployed(string dependency);
-    
-    // Deployment errors
-    error DeploymentFailed(string contractName);
+    // Deployment Errors
+    error DeploymentFailed(string contractName, string reason);
+    error ContractAlreadyDeployed(string contractName);
+    error DeploymentNotStarted();
     error DeploymentInProgress();
-    error DeploymentNotInProgress();
     error DeploymentAlreadyCompleted();
-    error InsufficientGas();
+    error InvalidDeploymentState(uint8 expected, uint8 actual);
+    error DeploymentTimeout(string contractName, uint256 timeoutSeconds);
     
-    // Access control errors
-    error UnauthorizedAccess();
-    error InvalidAddress();
-    error ReentrantCall();
+    // Address Registry Errors
+    error AddressAlreadyRegistered(string name);
+    error AddressNotFound(string name);
+    error InvalidAddress(address addr);
+    error RegistryLocked();
+    error UnauthorizedRegistryAccess(address caller);
     
-    // State errors
-    error InvalidState();
-    error StateTransitionFailed();
-    error ContractAlreadyDeployed(string name);
+    // Rollback Errors
+    error RollbackFailed(string contractName, string reason);
+    error NoRollbackDataAvailable();
+    error RollbackNotSupported(string contractName);
+    error InvalidRollbackState();
+    error RollbackTimeout(uint256 timeoutSeconds);
+    error PartialRollbackFailure(string[] failedContracts);
     
-    // Rollback errors
-    error RollbackFailed();
-    error NoDeploymentToRollback();
-    error RollbackInProgress();
+    // State Management Errors
+    error InvalidStateTransition(uint8 from, uint8 to);
+    error StateUpdateFailed(string reason);
+    error ConcurrentStateModification();
+    error StateCorruption(string details);
     
-    // Registry errors
-    error AddressNotSet(string name);
-    error RegistryFull();
-    error InvalidRegistryOperation();
+    // Configuration Errors
+    error InvalidConfiguration(string parameter);
+    error MissingRequiredParameter(string parameter);
+    error ConfigurationLocked();
+    error IncompatibleVersion(string expected, string actual);
     
-    // General errors
-    error InvalidInput();
-    error OperationFailed();
-    error ContractSizeTooLarge();
-    error InvalidConstructorArgs();
+    // General Orchestrator Errors
+    error UnauthorizedAccess(address caller, string operation);
+    error SystemPaused();
+    error InsufficientGas(uint256 required, uint256 available);
+    error ContractSizeLimitExceeded(string contractName, uint256 size, uint256 limit);
+    error InitializationFailed(string component, string reason);
+    error ResourceExhausted(string resource);
 }
