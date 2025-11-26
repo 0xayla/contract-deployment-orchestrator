@@ -3,58 +3,86 @@ pragma solidity ^0.8.19;
 
 /**
  * @title DeploymentErrors
- * @dev Custom error definitions for the deployment orchestrator system
+ * @dev Custom error definitions for deployment operations with gas-optimized error codes
  */
 library DeploymentErrors {
-    // Dependency Resolution Errors
-    error CircularDependency();
-    error DuplicateContract(string contractName);
-    error ContractNotRegistered();
-    error SelfDependency(string contractName);
-    error InvalidDependencyChain(string from, string to);
-    error EmptyDependencyGraph();
+    // Authentication and authorization errors
+    error Unauthorized();
+    error InvalidOwnerAddress();
+    error CannotTransferDuringDeployment();
     
-    // Deployment Errors
-    error DeploymentFailed(string contractName, string reason);
-    error ContractAlreadyDeployed(string contractName);
-    error DeploymentNotStarted();
-    error DeploymentInProgress();
-    error DeploymentAlreadyCompleted();
-    error InvalidDeploymentState(uint8 expected, uint8 actual);
-    error DeploymentTimeout(string contractName, uint256 timeoutSeconds);
+    // Deployment state errors
+    error NoActiveDeployment();
+    error DeploymentAlreadyActive();
+    error InvalidDeploymentId();
+    error NoContractsTodeploy();
+    error NoContractToDeploy();
     
-    // Address Registry Errors
-    error AddressAlreadyRegistered(string name);
-    error AddressNotFound(string name);
-    error InvalidAddress(address addr);
-    error RegistryLocked();
-    error UnauthorizedRegistryAccess(address caller);
+    // Contract and dependency errors
+    error InvalidContractName();
+    error InvalidContractAddress();
+    error InvalidDependency();
+    error CircularDependencyDetected();
+    error UnresolvedDependencies(bytes32 contractName, bytes32[] missing);
     
-    // Rollback Errors
-    error RollbackFailed(string contractName, string reason);
-    error NoRollbackDataAvailable();
-    error RollbackNotSupported(string contractName);
+    // Registry and storage errors
+    error ContractAlreadyRegistered(bytes32 contractName);
+    error ContractNotFound(bytes32 contractName);
+    error AddressAlreadySet(bytes32 contractName);
+    error AddressNotSet(bytes32 contractName);
+    
+    // Rollback and state errors
+    error RollbackFailed(string reason);
     error InvalidRollbackState();
-    error RollbackTimeout(uint256 timeoutSeconds);
-    error PartialRollbackFailure(string[] failedContracts);
+    error RollbackNotAvailable();
     
-    // State Management Errors
-    error InvalidStateTransition(uint8 from, uint8 to);
-    error StateUpdateFailed(string reason);
-    error ConcurrentStateModification();
-    error StateCorruption(string details);
+    // Security errors
+    error ReentrancyDetected();
+    error InvalidInitialization();
+    error ContractCallFailed(address target, bytes data);
     
-    // Configuration Errors
-    error InvalidConfiguration(string parameter);
-    error MissingRequiredParameter(string parameter);
-    error ConfigurationLocked();
-    error IncompatibleVersion(string expected, string actual);
+    // Validation errors
+    error InvalidArrayLength();
+    error IndexOutOfBounds(uint256 index, uint256 length);
+    error InvalidParameter(string parameter);
     
-    // General Orchestrator Errors
-    error UnauthorizedAccess(address caller, string operation);
-    error SystemPaused();
-    error InsufficientGas(uint256 required, uint256 available);
-    error ContractSizeLimitExceeded(string contractName, uint256 size, uint256 limit);
-    error InitializationFailed(string component, string reason);
-    error ResourceExhausted(string resource);
+    // Gas optimization errors
+    error InsufficientGas();
+    error GasLimitExceeded();
+    
+    /**
+     * @dev Helper function to revert with formatted error message
+     * @param contractName The contract that caused the error
+     * @param operation The operation that failed
+     */
+    function revertWithContext(bytes32 contractName, string memory operation) internal pure {
+        revert(string(abi.encodePacked("Contract: ", contractName, " - Operation: ", operation, " failed")));
+    }
+    
+    /**
+     * @dev Helper function to validate non-zero bytes32
+     */
+    function requireValidBytes32(bytes32 value, string memory paramName) internal pure {
+        if (value == bytes32(0)) {
+            revert InvalidParameter(paramName);
+        }
+    }
+    
+    /**
+     * @dev Helper function to validate non-zero address
+     */
+    function requireValidAddress(address addr, string memory paramName) internal pure {
+        if (addr == address(0)) {
+            revert InvalidParameter(paramName);
+        }
+    }
+    
+    /**
+     * @dev Helper function to validate array bounds
+     */
+    function requireValidIndex(uint256 index, uint256 arrayLength) internal pure {
+        if (index >= arrayLength) {
+            revert IndexOutOfBounds(index, arrayLength);
+        }
+    }
 }

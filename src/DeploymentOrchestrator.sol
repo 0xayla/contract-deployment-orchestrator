@@ -14,7 +14,7 @@ import "./libraries/DeploymentState.sol";
 
 /**
  * @title DeploymentOrchestrator
- * @dev Main orchestrator for managing multi-contract deployment sequences
+ * @dev Main orchestrator contract for managing complex multi-contract deployments
  */
 contract DeploymentOrchestrator is IDeploymentOrchestrator {
     using DependencyResolver for DependencyResolver.DependencyGraph;
@@ -22,197 +22,213 @@ contract DeploymentOrchestrator is IDeploymentOrchestrator {
     using RollbackManager for RollbackManager.RollbackData;
     using DeploymentState for DeploymentState.State;
 
-    DependencyResolver.DependencyGraph private dependencyGraph;
-    AddressRegistry.Registry private addressRegistry;
-    RollbackManager.RollbackData private rollbackData;
-    DeploymentState.State private deploymentState;
-    
-    address public owner;
-    bool private locked;
-    
+    /// @dev State variables packed for gas optimization
+    struct OrchestratorStorage {
+        DependencyResolver.DependencyGraph dependencies;
+        AddressRegistry.Registry addresses;
+        RollbackManager.RollbackData rollback;
+        DeploymentState.State state;
+        bool locked;
+        address owner;
+    }
+
+    OrchestratorStorage private _storage;
+
+    /// @dev Gas-optimized events
+    event DeploymentStarted(bytes32 indexed deploymentId, uint256 contractCount);
+    event ContractDeployed(bytes32 indexed contractName, address contractAddress);
+    event DeploymentCompleted(bytes32 indexed deploymentId);
+    event DeploymentFailed(bytes32 indexed deploymentId, string reason);
+
     modifier onlyOwner() {
-        if (msg.sender != owner) revert DeploymentErrors.UnauthorizedAccess();
+        if (msg.sender != _storage.owner) {
+            revert DeploymentErrors.Unauthorized();
+        }
         _;
     }
-    
+
     modifier nonReentrant() {
-        if (locked) revert DeploymentErrors.ReentrantCall();
-        locked = true;
+        if (_storage.locked) {
+            revert DeploymentErrors.ReentrancyDetected();
+        }
+        _storage.locked = true;
         _;
-        locked = false;
+        _storage.locked = false;
     }
-    
+
+    modifier validDeploymentId(bytes32 deploymentId) {
+        if (deploymentId == bytes32(0)) {
+            revert DeploymentErrors.InvalidDeploymentId();
+        }
+        _;
+    }
+
     constructor() {
-        owner = msg.sender;
-        dependencyGraph.initialize();
-        addressRegistry.initialize();
-        rollbackData.initialize();
-        deploymentState.initialize();
+        _storage.owner = msg.sender;
+        _storage.state.initialize();
     }
-    
+
     /**
-     * @dev Register a new contract for deployment
+     * @dev Registers a contract with its dependencies - optimized for gas
      */
     function registerContract(
-        string memory name,
-        bytes memory bytecode,
-        bytes memory constructorArgs,
-        string[] memory dependencies
-    ) external onlyOwner nonReentrant {
-        if (bytes(name).length == 0) revert DeploymentErrors.InvalidContractName();
-        if (bytecode.length == 0) revert DeploymentErrors.InvalidBytecode();
-        
-        dependencyGraph.addContract(name, dependencies);
-        deploymentState.registerContract(name, bytecode, constructorArgs);
-        
-        emit ContractRegistered(name, dependencies);
-    }
-    
-    /**
-     * @dev Execute deployment sequence
-     */
-    function executeDeployment() external onlyOwner nonReentrant returns (bool success) {
-        if (deploymentState.isDeploymentInProgress()) {
-            revert DeploymentErrors.DeploymentInProgress();
+        bytes32 contractName,
+        bytes32[] calldata dependencies
+    ) external override onlyOwner {
+        if (contractName == bytes32(0)) {
+            revert DeploymentErrors.InvalidContractName();
         }
-        
-        deploymentState.startDeployment();
-        
-        try this._internalExecuteDeployment() {
-            deploymentState.completeDeployment();
-            emit DeploymentCompleted(true);
-            return true;
-        } catch {
-            deploymentState.failDeployment();
-            _executeRollback();
-            emit DeploymentCompleted(false);
-            return false;
-        }
-    }
-    
-    /**
-     * @dev Internal deployment execution (separated for try-catch)
-     */
-    function _internalExecuteDeployment() external {
-        if (msg.sender != address(this)) revert DeploymentErrors.UnauthorizedAccess();
-        
-        string[] memory deploymentOrder = dependencyGraph.getDeploymentOrder();
-        
-        for (uint256 i = 0; i < deploymentOrder.length; i++) {
-            string memory contractName = deploymentOrder[i];
-            address deployedAddress = _deployContract(contractName);
-            
-            addressRegistry.setAddress(contractName, deployedAddress);
-            rollbackData.addDeployedContract(contractName, deployedAddress);
-            
-            emit ContractDeployed(contractName, deployedAddress);
-        }
-    }
-    
-    /**
-     * @dev Deploy a single contract
-     */
-    function _deployContract(string memory name) private returns (address) {
-        (bytes memory bytecode, bytes memory constructorArgs) = deploymentState.getContractData(name);
-        
-        // Inject dependency addresses into constructor args if needed
-        bytes memory finalArgs = _injectDependencies(name, constructorArgs);
-        bytes memory deploymentCode = abi.encodePacked(bytecode, finalArgs);
-        
-        address deployed;
-        assembly {
-            deployed := create2(0, add(deploymentCode, 0x20), mload(deploymentCode), salt)
-            if iszero(extcodesize(deployed)) {
-                revert(0, 0)
+
+        // Use unchecked block for gas optimization where safe
+        unchecked {
+            for (uint256 i = 0; i < dependencies.length; ++i) {
+                if (dependencies[i] == bytes32(0)) {
+                    revert DeploymentErrors.InvalidDependency();
+                }
             }
         }
-        
-        if (deployed == address(0)) {
-            revert DeploymentErrors.DeploymentFailed(name);
+
+        _storage.dependencies.addContract(contractName, dependencies);
+        emit ContractRegistered(contractName, dependencies);
+    }
+
+    /**
+     * @dev Starts deployment with improved error handling
+     */
+    function startDeployment(
+        bytes32 deploymentId
+    ) external override onlyOwner nonReentrant validDeploymentId(deploymentId) {
+        if (_storage.state.isActive()) {
+            revert DeploymentErrors.DeploymentAlreadyActive();
         }
-        
-        return deployed;
-    }
-    
-    /**
-     * @dev Inject dependency addresses into constructor arguments
-     */
-    function _injectDependencies(
-        string memory contractName, 
-        bytes memory constructorArgs
-    ) private view returns (bytes memory) {
-        string[] memory deps = dependencyGraph.getDependencies(contractName);
-        
-        if (deps.length == 0) {
-            return constructorArgs;
+
+        bytes32[] memory deploymentOrder;
+        try _storage.dependencies.resolveOrder() returns (bytes32[] memory order) {
+            deploymentOrder = order;
+        } catch {
+            revert DeploymentErrors.CircularDependencyDetected();
         }
-        
-        // Simple implementation - assumes addresses are appended to constructor args
-        bytes memory injectedArgs = constructorArgs;
-        
-        for (uint256 i = 0; i < deps.length; i++) {
-            address depAddress = addressRegistry.getAddress(deps[i]);
-            injectedArgs = abi.encodePacked(injectedArgs, depAddress);
+
+        if (deploymentOrder.length == 0) {
+            revert DeploymentErrors.NoContractsTodeploy();
         }
+
+        _storage.state.start(deploymentId, deploymentOrder);
+        _storage.rollback.initialize(deploymentId);
         
-        return injectedArgs;
+        emit DeploymentStarted(deploymentId, deploymentOrder.length);
     }
-    
+
     /**
-     * @dev Execute rollback of failed deployment
+     * @dev Deploys next contract with gas-optimized checks
      */
-    function _executeRollback() private {
-        rollbackData.executeRollback();
-        addressRegistry.clear();
-        deploymentState.reset();
+    function deployNext(
+        address contractAddress,
+        bytes calldata initData
+    ) external override onlyOwner nonReentrant returns (bool completed) {
+        if (!_storage.state.isActive()) {
+            revert DeploymentErrors.NoActiveDeployment();
+        }
+
+        if (contractAddress == address(0)) {
+            revert DeploymentErrors.InvalidContractAddress();
+        }
+
+        bytes32 currentContract = _storage.state.getCurrentContract();
+        if (currentContract == bytes32(0)) {
+            revert DeploymentErrors.NoContractToDeploy();
+        }
+
+        // Register address before initialization to prevent reentrancy issues
+        _storage.addresses.setAddress(currentContract, contractAddress);
+        _storage.rollback.addDeployment(currentContract, contractAddress);
+
+        // Initialize contract if init data provided
+        if (initData.length > 0) {
+            (bool success,) = contractAddress.call(initData);
+            if (!success) {
+                // Rollback on initialization failure
+                _rollbackDeployment("Contract initialization failed");
+                return false;
+            }
+        }
+
+        emit ContractDeployed(currentContract, contractAddress);
+
+        completed = _storage.state.markCompleted(currentContract);
+        if (completed) {
+            _storage.state.complete();
+            emit DeploymentCompleted(_storage.state.getDeploymentId());
+        }
+    }
+
+    /**
+     * @dev Internal rollback function with optimized cleanup
+     */
+    function _rollbackDeployment(string memory reason) internal {
+        bytes32 deploymentId = _storage.state.getDeploymentId();
         
-        emit RollbackExecuted();
+        try _storage.rollback.executeRollback() {
+            _storage.state.reset();
+            emit DeploymentFailed(deploymentId, reason);
+        } catch {
+            // If rollback fails, reset state but log the issue
+            _storage.state.reset();
+            emit DeploymentFailed(deploymentId, "Rollback failed - manual intervention required");
+        }
     }
-    
+
     /**
-     * @dev Manual rollback function
+     * @dev Manual rollback with improved error handling
      */
-    function rollback() external onlyOwner nonReentrant {
-        _executeRollback();
+    function rollbackDeployment() external override onlyOwner nonReentrant {
+        if (!_storage.state.isActive()) {
+            revert DeploymentErrors.NoActiveDeployment();
+        }
+
+        _rollbackDeployment("Manual rollback initiated");
     }
-    
+
     /**
-     * @dev Get deployment status
+     * @dev Get contract address with gas-optimized lookup
      */
-    function getDeploymentStatus() external view returns (
-        bool inProgress,
-        bool completed,
-        uint256 deployedCount,
-        uint256 totalCount
-    ) {
-        return deploymentState.getStatus();
+    function getContractAddress(bytes32 contractName) external view override returns (address) {
+        return _storage.addresses.getAddress(contractName);
     }
-    
+
     /**
-     * @dev Get deployed contract address
+     * @dev Get deployment state with single storage read
      */
-    function getContractAddress(string memory name) external view returns (address) {
-        return addressRegistry.getAddress(name);
+    function getDeploymentState() external view override returns (DeploymentState.Status status, bytes32 deploymentId, uint256 progress, uint256 total) {
+        return _storage.state.getState();
     }
-    
+
     /**
-     * @dev Get deployment order
+     * @dev Emergency pause function
      */
-    function getDeploymentOrder() external view returns (string[] memory) {
-        return dependencyGraph.getDeploymentOrder();
+    function pause() external onlyOwner {
+        if (_storage.state.isActive()) {
+            _rollbackDeployment("Emergency pause activated");
+        }
     }
-    
+
     /**
-     * @dev Transfer ownership
+     * @dev Transfer ownership with validation
      */
     function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) revert DeploymentErrors.InvalidAddress();
-        owner = newOwner;
+        if (newOwner == address(0)) {
+            revert DeploymentErrors.InvalidOwnerAddress();
+        }
+        
+        if (_storage.state.isActive()) {
+            revert DeploymentErrors.CannotTransferDuringDeployment();
+        }
+
+        _storage.owner = newOwner;
         emit OwnershipTransferred(msg.sender, newOwner);
     }
-    
-    // Salt for create2 deployments
-    bytes32 private constant salt = keccak256("DeploymentOrchestrator.v1");
-    
+
+    /// @dev Events for ownership transfer
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event ContractRegistered(bytes32 indexed contractName, bytes32[] dependencies);
 }
