@@ -3,86 +3,52 @@ pragma solidity ^0.8.19;
 
 /**
  * @title DeploymentErrors
- * @dev Custom error definitions for deployment operations with gas-optimized error codes
+ * @dev Custom error definitions for the deployment orchestrator
  */
 library DeploymentErrors {
-    // Authentication and authorization errors
-    error Unauthorized();
-    error InvalidOwnerAddress();
-    error CannotTransferDuringDeployment();
-    
-    // Deployment state errors
-    error NoActiveDeployment();
-    error DeploymentAlreadyActive();
-    error InvalidDeploymentId();
-    error NoContractsTodeploy();
-    error NoContractToDeploy();
-    
-    // Contract and dependency errors
-    error InvalidContractName();
-    error InvalidContractAddress();
-    error InvalidDependency();
-    error CircularDependencyDetected();
-    error UnresolvedDependencies(bytes32 contractName, bytes32[] missing);
-    
-    // Registry and storage errors
-    error ContractAlreadyRegistered(bytes32 contractName);
-    error ContractNotFound(bytes32 contractName);
-    error AddressAlreadySet(bytes32 contractName);
-    error AddressNotSet(bytes32 contractName);
-    
-    // Rollback and state errors
-    error RollbackFailed(string reason);
+    // Dependency Resolution Errors
+    error CircularDependency();
+    error DependencyNotFound(bytes32 contractId);
+    error InvalidDeploymentOrder();
+    error DuplicateContract(bytes32 contractId);
+    error ContractNotFound(bytes32 contractId);
+
+    // Deployment Errors  
+    error DeploymentFailed(bytes32 contractId, string reason);
+    error ContractAlreadyDeployed(bytes32 contractId);
+    error DependenciesNotMet(bytes32 contractId, bytes32[] missingDeps);
+    error InvalidConstructorArgs(bytes32 contractId);
+    error InsufficientGas(bytes32 contractId, uint256 required, uint256 available);
+    error DeploymentNotStarted();
+    error DeploymentAlreadyStarted();
+    error DeploymentCompleted();
+
+    // Address Registry Errors
+    error AddressNotSet(bytes32 contractId);
+    error InvalidAddress(address addr);
+    error RegistryLocked();
+    error AddressAlreadySet(bytes32 contractId, address existingAddress);
+
+    // Rollback Errors
+    error RollbackFailed(bytes32 contractId, string reason);
+    error NoRollbackAvailable();
+    error RollbackAlreadyInProgress();
     error InvalidRollbackState();
-    error RollbackNotAvailable();
-    
-    // Security errors
-    error ReentrancyDetected();
-    error InvalidInitialization();
-    error ContractCallFailed(address target, bytes data);
-    
-    // Validation errors
-    error InvalidArrayLength();
-    error IndexOutOfBounds(uint256 index, uint256 length);
-    error InvalidParameter(string parameter);
-    
-    // Gas optimization errors
-    error InsufficientGas();
-    error GasLimitExceeded();
-    
-    /**
-     * @dev Helper function to revert with formatted error message
-     * @param contractName The contract that caused the error
-     * @param operation The operation that failed
-     */
-    function revertWithContext(bytes32 contractName, string memory operation) internal pure {
-        revert(string(abi.encodePacked("Contract: ", contractName, " - Operation: ", operation, " failed")));
-    }
-    
-    /**
-     * @dev Helper function to validate non-zero bytes32
-     */
-    function requireValidBytes32(bytes32 value, string memory paramName) internal pure {
-        if (value == bytes32(0)) {
-            revert InvalidParameter(paramName);
-        }
-    }
-    
-    /**
-     * @dev Helper function to validate non-zero address
-     */
-    function requireValidAddress(address addr, string memory paramName) internal pure {
-        if (addr == address(0)) {
-            revert InvalidParameter(paramName);
-        }
-    }
-    
-    /**
-     * @dev Helper function to validate array bounds
-     */
-    function requireValidIndex(uint256 index, uint256 arrayLength) internal pure {
-        if (index >= arrayLength) {
-            revert IndexOutOfBounds(index, arrayLength);
-        }
-    }
+    error RollbackNotPermitted(bytes32 contractId);
+
+    // State Management Errors
+    error InvalidStateTransition(uint8 from, uint8 to);
+    error OperationNotAllowed(uint8 currentState);
+    error StateNotFound(bytes32 deploymentId);
+    error UnauthorizedAccess(address caller);
+
+    // Gas and Resource Errors
+    error InsufficientBalance(uint256 required, uint256 available);
+    error GasLimitExceeded(uint256 gasUsed, uint256 gasLimit);
+    error TimeoutExceeded(uint256 elapsed, uint256 timeout);
+
+    // Configuration Errors
+    error InvalidConfiguration(string parameter);
+    error MissingRequiredParameter(string parameter);
+    error ParameterOutOfRange(string parameter, uint256 value, uint256 min, uint256 max);
 }

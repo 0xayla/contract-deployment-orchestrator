@@ -1,191 +1,282 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-import "../interfaces/IDependencyResolver.sol";
 import "./DeploymentErrors.sol";
+import "../interfaces/IDependencyResolver.sol";
 
 /**
  * @title DependencyResolver
- * @dev Library for resolving deployment dependencies using optimized topological sorting
+ * @dev Library for resolving contract deployment dependencies using topological sort
  */
 library DependencyResolver {
     using DependencyResolver for DependencyGraph;
 
     struct DependencyGraph {
-        mapping(string => string[]) dependencies;
-        mapping(string => uint256) inDegree;
-        mapping(string => bool) registered;
-        string[] contracts;
-        uint256 contractCount;
+        mapping(bytes32 => ContractNode) nodes;
+        mapping(bytes32 => bool) exists;
+        bytes32[] contractIds;
+        uint256 totalContracts;
+    }
+
+    struct ContractNode {
+        bytes32 id;
+        bytes32[] dependencies;
+        bytes32[] dependents;
+        uint256 inDegree;
+        bool deployed;
     }
 
     /**
      * @dev Add a contract to the dependency graph
      * @param graph The dependency graph
-     * @param contractName Name of the contract
+     * @param contractId Unique identifier for the contract
+     * @param dependencies Array of contract IDs this contract depends on
      */
     function addContract(
         DependencyGraph storage graph,
-        string memory contractName
+        bytes32 contractId,
+        bytes32[] memory dependencies
     ) internal {
-        if (graph.registered[contractName]) {
-            revert DeploymentErrors.DuplicateContract(contractName);
+        if (graph.exists[contractId]) {
+            revert DeploymentErrors.DuplicateContract(contractId);
         }
-        
-        graph.contracts.push(contractName);
-        graph.registered[contractName] = true;
-        graph.contractCount++;
+
+        graph.nodes[contractId] = ContractNode({
+            id: contractId,
+            dependencies: dependencies,
+            dependents: new bytes32[](0),
+            inDegree: dependencies.length,
+            deployed: false
+        });
+
+        graph.exists[contractId] = true;
+        graph.contractIds.push(contractId);
+        graph.totalContracts++;
+
+        // Update dependent relationships
+        for (uint256 i = 0; i < dependencies.length; i++) {
+            if (!graph.exists[dependencies[i]]) {
+                revert DeploymentErrors.DependencyNotFound(dependencies[i]);
+            }
+            graph.nodes[dependencies[i]].dependents.push(contractId);
+        }
     }
 
     /**
-     * @dev Add a dependency relationship between contracts
+     * @dev Remove a contract from the dependency graph
      * @param graph The dependency graph
-     * @param contractName The contract that depends on another
-     * @param dependency The contract that contractName depends on
+     * @param contractId Contract to remove
      */
-    function addDependency(
+    function removeContract(
         DependencyGraph storage graph,
-        string memory contractName,
-        string memory dependency
+        bytes32 contractId
     ) internal {
-        if (!graph.registered[contractName] || !graph.registered[dependency]) {
-            revert DeploymentErrors.ContractNotRegistered();
+        if (!graph.exists[contractId]) {
+            revert DeploymentErrors.ContractNotFound(contractId);
         }
+
+        ContractNode storage node = graph.nodes[contractId];
         
-        // Check for self-dependency
-        if (keccak256(bytes(contractName)) == keccak256(bytes(dependency))) {
-            revert DeploymentErrors.SelfDependency(contractName);
+        // Remove from dependents of dependencies
+        for (uint256 i = 0; i < node.dependencies.length; i++) {
+            _removeDependentFromNode(graph, node.dependencies[i], contractId);
         }
-        
-        graph.dependencies[contractName].push(dependency);
-        graph.inDegree[dependency]++;
+
+        // Update in-degree of dependents
+        for (uint256 i = 0; i < node.dependents.length; i++) {
+            graph.nodes[node.dependents[i]].inDegree--;
+        }
+
+        delete graph.nodes[contractId];
+        graph.exists[contractId] = false;
+        graph.totalContracts--;
+
+        // Remove from contractIds array
+        for (uint256 i = 0; i < graph.contractIds.length; i++) {
+            if (graph.contractIds[i] == contractId) {
+                graph.contractIds[i] = graph.contractIds[graph.contractIds.length - 1];
+                graph.contractIds.pop();
+                break;
+            }
+        }
     }
 
     /**
-     * @dev Resolve deployment order using optimized Kahn's algorithm
+     * @dev Resolve deployment order using topological sort
      * @param graph The dependency graph
-     * @return deploymentOrder Array of contract names in deployment order
+     * @return deploymentOrder Array of contract IDs in deployment order
      */
     function resolveDeploymentOrder(
         DependencyGraph storage graph
-    ) internal view returns (string[] memory deploymentOrder) {
-        if (graph.contractCount == 0) {
-            return new string[](0);
+    ) internal view returns (bytes32[] memory deploymentOrder) {
+        if (graph.totalContracts == 0) {
+            return new bytes32[](0);
         }
 
-        // Create working copies for the algorithm
-        mapping(string => uint256) workingInDegree;
-        string[] memory queue = new string[](graph.contractCount);
+        // Create a copy of in-degrees for processing
+        mapping(bytes32 => uint256) tempInDegree;
+        bytes32[] memory queue = new bytes32[](graph.totalContracts);
         uint256 queueStart = 0;
         uint256 queueEnd = 0;
-        uint256 processedCount = 0;
         
-        deploymentOrder = new string[](graph.contractCount);
-        
-        // Initialize working in-degrees and find initial nodes with no dependencies
-        for (uint256 i = 0; i < graph.contracts.length; i++) {
-            string memory contractName = graph.contracts[i];
-            workingInDegree[contractName] = graph.inDegree[contractName];
+        // Initialize temp in-degrees and find nodes with no dependencies
+        for (uint256 i = 0; i < graph.contractIds.length; i++) {
+            bytes32 contractId = graph.contractIds[i];
+            tempInDegree[contractId] = graph.nodes[contractId].inDegree;
             
-            if (workingInDegree[contractName] == 0) {
-                queue[queueEnd++] = contractName;
+            if (tempInDegree[contractId] == 0) {
+                queue[queueEnd++] = contractId;
             }
         }
-        
-        // Process queue using Kahn's algorithm
+
+        deploymentOrder = new bytes32[](graph.totalContracts);
+        uint256 orderIndex = 0;
+
+        // Process nodes in topological order
         while (queueStart < queueEnd) {
-            string memory current = queue[queueStart++];
-            deploymentOrder[processedCount++] = current;
+            bytes32 currentId = queue[queueStart++];
+            deploymentOrder[orderIndex++] = currentId;
+
+            ContractNode storage currentNode = graph.nodes[currentId];
             
-            // Reduce in-degree for all dependents
-            string[] memory deps = graph.dependencies[current];
-            for (uint256 i = 0; i < deps.length; i++) {
-                workingInDegree[deps[i]]--;
-                if (workingInDegree[deps[i]] == 0) {
-                    queue[queueEnd++] = deps[i];
+            // Process all dependents
+            for (uint256 i = 0; i < currentNode.dependents.length; i++) {
+                bytes32 dependentId = currentNode.dependents[i];
+                tempInDegree[dependentId]--;
+                
+                if (tempInDegree[dependentId] == 0) {
+                    queue[queueEnd++] = dependentId;
                 }
             }
         }
-        
+
         // Check for circular dependencies
-        if (processedCount != graph.contractCount) {
+        if (orderIndex != graph.totalContracts) {
             revert DeploymentErrors.CircularDependency();
         }
-        
-        return deploymentOrder;
     }
 
     /**
-     * @dev Get all dependencies for a specific contract
+     * @dev Check if deployment order is valid
      * @param graph The dependency graph
-     * @param contractName Name of the contract
-     * @return dependencies Array of dependency names
+     * @param deploymentOrder Proposed deployment order
+     * @return valid True if order is valid
+     */
+    function validateDeploymentOrder(
+        DependencyGraph storage graph,
+        bytes32[] memory deploymentOrder
+    ) internal view returns (bool valid) {
+        if (deploymentOrder.length != graph.totalContracts) {
+            return false;
+        }
+
+        mapping(bytes32 => uint256) positions;
+        
+        // Map contract positions
+        for (uint256 i = 0; i < deploymentOrder.length; i++) {
+            if (!graph.exists[deploymentOrder[i]]) {
+                return false;
+            }
+            positions[deploymentOrder[i]] = i;
+        }
+
+        // Validate dependencies come before dependents
+        for (uint256 i = 0; i < deploymentOrder.length; i++) {
+            bytes32 contractId = deploymentOrder[i];
+            ContractNode storage node = graph.nodes[contractId];
+            
+            for (uint256 j = 0; j < node.dependencies.length; j++) {
+                if (positions[node.dependencies[j]] >= i) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @dev Mark contract as deployed
+     * @param graph The dependency graph
+     * @param contractId Contract that was deployed
+     */
+    function markDeployed(
+        DependencyGraph storage graph,
+        bytes32 contractId
+    ) internal {
+        if (!graph.exists[contractId]) {
+            revert DeploymentErrors.ContractNotFound(contractId);
+        }
+        graph.nodes[contractId].deployed = true;
+    }
+
+    /**
+     * @dev Check if contract is deployed
+     * @param graph The dependency graph
+     * @param contractId Contract to check
+     * @return deployed True if contract is deployed
+     */
+    function isDeployed(
+        DependencyGraph storage graph,
+        bytes32 contractId
+    ) internal view returns (bool deployed) {
+        if (!graph.exists[contractId]) {
+            revert DeploymentErrors.ContractNotFound(contractId);
+        }
+        return graph.nodes[contractId].deployed;
+    }
+
+    /**
+     * @dev Get contract dependencies
+     * @param graph The dependency graph
+     * @param contractId Contract to query
+     * @return dependencies Array of dependency IDs
      */
     function getDependencies(
         DependencyGraph storage graph,
-        string memory contractName
-    ) internal view returns (string[] memory dependencies) {
-        if (!graph.registered[contractName]) {
-            revert DeploymentErrors.ContractNotRegistered();
+        bytes32 contractId
+    ) internal view returns (bytes32[] memory dependencies) {
+        if (!graph.exists[contractId]) {
+            revert DeploymentErrors.ContractNotFound(contractId);
         }
-        return graph.dependencies[contractName];
+        return graph.nodes[contractId].dependencies;
     }
 
     /**
-     * @dev Check if a contract has any dependencies
+     * @dev Get contract dependents
      * @param graph The dependency graph
-     * @param contractName Name of the contract
-     * @return hasDeps True if contract has dependencies
+     * @param contractId Contract to query
+     * @return dependents Array of dependent IDs
      */
-    function hasDependencies(
+    function getDependents(
         DependencyGraph storage graph,
-        string memory contractName
-    ) internal view returns (bool hasDeps) {
-        if (!graph.registered[contractName]) {
-            return false;
+        bytes32 contractId
+    ) internal view returns (bytes32[] memory dependents) {
+        if (!graph.exists[contractId]) {
+            revert DeploymentErrors.ContractNotFound(contractId);
         }
-        return graph.dependencies[contractName].length > 0;
+        return graph.nodes[contractId].dependents;
     }
 
     /**
-     * @dev Validate the entire dependency graph for consistency
+     * @dev Remove dependent from a node's dependents array
      * @param graph The dependency graph
-     * @return isValid True if graph is valid
+     * @param nodeId Node to modify
+     * @param dependentId Dependent to remove
      */
-    function validateGraph(
-        DependencyGraph storage graph
-    ) internal view returns (bool isValid) {
-        // Try to resolve deployment order - will revert if circular dependencies exist
-        try this.resolveDeploymentOrder(graph) {
-            return true;
-        } catch {
-            return false;
+    function _removeDependentFromNode(
+        DependencyGraph storage graph,
+        bytes32 nodeId,
+        bytes32 dependentId
+    ) private {
+        bytes32[] storage dependents = graph.nodes[nodeId].dependents;
+        
+        for (uint256 i = 0; i < dependents.length; i++) {
+            if (dependents[i] == dependentId) {
+                dependents[i] = dependents[dependents.length - 1];
+                dependents.pop();
+                break;
+            }
         }
-    }
-
-    /**
-     * @dev Get the number of contracts in the graph
-     * @param graph The dependency graph
-     * @return count Number of registered contracts
-     */
-    function getContractCount(
-        DependencyGraph storage graph
-    ) internal view returns (uint256 count) {
-        return graph.contractCount;
-    }
-
-    /**
-     * @dev Clear all data from the dependency graph
-     * @param graph The dependency graph
-     */
-    function clear(DependencyGraph storage graph) internal {
-        for (uint256 i = 0; i < graph.contracts.length; i++) {
-            string memory contractName = graph.contracts[i];
-            delete graph.dependencies[contractName];
-            delete graph.inDegree[contractName];
-            delete graph.registered[contractName];
-        }
-        delete graph.contracts;
-        graph.contractCount = 0;
     }
 }
