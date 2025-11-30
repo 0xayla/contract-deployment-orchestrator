@@ -14,7 +14,7 @@ import "./libraries/DeploymentState.sol";
 
 /**
  * @title DeploymentOrchestrator
- * @dev Main orchestrator contract for managing complex multi-contract deployments
+ * @dev Main orchestrator for managing complex multi-contract deployment sequences
  */
 contract DeploymentOrchestrator is IDeploymentOrchestrator {
     using DependencyResolver for DependencyResolver.DependencyGraph;
@@ -22,213 +22,336 @@ contract DeploymentOrchestrator is IDeploymentOrchestrator {
     using RollbackManager for RollbackManager.RollbackData;
     using DeploymentState for DeploymentState.State;
 
-    /// @dev State variables packed for gas optimization
-    struct OrchestratorStorage {
-        DependencyResolver.DependencyGraph dependencies;
-        AddressRegistry.Registry addresses;
-        RollbackManager.RollbackData rollback;
-        DeploymentState.State state;
-        bool locked;
+    // State variables - packed for gas optimization
+    struct OrchestratorState {
         address owner;
+        uint32 maxGasPerDeployment;
+        uint32 deploymentTimeout;
+        bool paused;
     }
 
-    OrchestratorStorage private _storage;
+    OrchestratorState private _state;
+    DependencyResolver.DependencyGraph private _dependencyGraph;
+    AddressRegistry.Registry private _addressRegistry;
+    RollbackManager.RollbackData private _rollbackManager;
+    DeploymentState.State private _deploymentState;
 
-    /// @dev Gas-optimized events
-    event DeploymentStarted(bytes32 indexed deploymentId, uint256 contractCount);
-    event ContractDeployed(bytes32 indexed contractName, address contractAddress);
-    event DeploymentCompleted(bytes32 indexed deploymentId);
-    event DeploymentFailed(bytes32 indexed deploymentId, string reason);
+    // Events
+    event DeploymentSequenceStarted(bytes32 indexed sequenceId, uint256 contractCount);
+    event ContractDeploymentStarted(bytes32 indexed sequenceId, string contractName);
+    event ContractDeploymentCompleted(bytes32 indexed sequenceId, string contractName, address contractAddress);
+    event DeploymentSequenceCompleted(bytes32 indexed sequenceId);
+    event DeploymentSequenceRolledBack(bytes32 indexed sequenceId, string reason);
+    event OrchestratorPaused();
+    event OrchestratorUnpaused();
+    event MaxGasPerDeploymentUpdated(uint32 oldValue, uint32 newValue);
+    event DeploymentTimeoutUpdated(uint32 oldValue, uint32 newValue);
 
+    // Modifiers
     modifier onlyOwner() {
-        if (msg.sender != _storage.owner) {
+        if (msg.sender != _state.owner) {
             revert DeploymentErrors.Unauthorized();
         }
         _;
     }
 
-    modifier nonReentrant() {
-        if (_storage.locked) {
-            revert DeploymentErrors.ReentrancyDetected();
-        }
-        _storage.locked = true;
-        _;
-        _storage.locked = false;
-    }
-
-    modifier validDeploymentId(bytes32 deploymentId) {
-        if (deploymentId == bytes32(0)) {
-            revert DeploymentErrors.InvalidDeploymentId();
+    modifier whenNotPaused() {
+        if (_state.paused) {
+            revert DeploymentErrors.OrchestratorPaused();
         }
         _;
     }
 
-    constructor() {
-        _storage.owner = msg.sender;
-        _storage.state.initialize();
+    modifier validSequenceId(bytes32 sequenceId) {
+        if (sequenceId == bytes32(0)) {
+            revert DeploymentErrors.InvalidSequenceId();
+        }
+        _;
+    }
+
+    constructor(uint32 _maxGasPerDeployment, uint32 _deploymentTimeout) {
+        _state.owner = msg.sender;
+        _state.maxGasPerDeployment = _maxGasPerDeployment;
+        _state.deploymentTimeout = _deploymentTimeout;
+        _state.paused = false;
+
+        _dependencyGraph.initialize();
+        _addressRegistry.initialize();
+        _rollbackManager.initialize();
+        _deploymentState.initialize();
     }
 
     /**
-     * @dev Registers a contract with its dependencies - optimized for gas
+     * @dev Deploys a sequence of contracts based on dependency order
      */
-    function registerContract(
-        bytes32 contractName,
-        bytes32[] calldata dependencies
-    ) external override onlyOwner {
-        if (contractName == bytes32(0)) {
-            revert DeploymentErrors.InvalidContractName();
+    function deploySequence(
+        bytes32 sequenceId,
+        DeploymentConfig[] calldata configs
+    ) external override whenNotPaused validSequenceId(sequenceId) {
+        if (configs.length == 0) {
+            revert DeploymentErrors.EmptyDeploymentSequence();
         }
 
-        // Use unchecked block for gas optimization where safe
-        unchecked {
-            for (uint256 i = 0; i < dependencies.length; ++i) {
-                if (dependencies[i] == bytes32(0)) {
-                    revert DeploymentErrors.InvalidDependency();
-                }
-            }
+        if (_deploymentState.isSequenceActive(sequenceId)) {
+            revert DeploymentErrors.SequenceAlreadyActive();
         }
 
-        _storage.dependencies.addContract(contractName, dependencies);
-        emit ContractRegistered(contractName, dependencies);
+        // Start deployment sequence
+        _deploymentState.startSequence(sequenceId, configs.length);
+        emit DeploymentSequenceStarted(sequenceId, configs.length);
+
+        try {
+            // Build dependency graph
+            _buildDependencyGraph(sequenceId, configs);
+            
+            // Get deployment order
+            string[] memory deploymentOrder = _dependencyGraph.getDeploymentOrder(sequenceId);
+            
+            // Deploy contracts in order
+            _deployContractsInOrder(sequenceId, configs, deploymentOrder);
+            
+            // Mark sequence as completed
+            _deploymentState.completeSequence(sequenceId);
+            emit DeploymentSequenceCompleted(sequenceId);
+            
+        } catch Error(string memory reason) {
+            _handleDeploymentFailure(sequenceId, reason);
+        } catch (bytes memory lowLevelData) {
+            _handleDeploymentFailure(sequenceId, "Low-level deployment error");
+        }
     }
 
     /**
-     * @dev Starts deployment with improved error handling
+     * @dev Builds dependency graph for the deployment sequence
      */
-    function startDeployment(
-        bytes32 deploymentId
-    ) external override onlyOwner nonReentrant validDeploymentId(deploymentId) {
-        if (_storage.state.isActive()) {
-            revert DeploymentErrors.DeploymentAlreadyActive();
-        }
-
-        bytes32[] memory deploymentOrder;
-        try _storage.dependencies.resolveOrder() returns (bytes32[] memory order) {
-            deploymentOrder = order;
-        } catch {
-            revert DeploymentErrors.CircularDependencyDetected();
-        }
-
-        if (deploymentOrder.length == 0) {
-            revert DeploymentErrors.NoContractsTodeploy();
-        }
-
-        _storage.state.start(deploymentId, deploymentOrder);
-        _storage.rollback.initialize(deploymentId);
+    function _buildDependencyGraph(
+        bytes32 sequenceId,
+        DeploymentConfig[] calldata configs
+    ) internal {
+        // Clear existing graph for this sequence
+        _dependencyGraph.clearSequence(sequenceId);
         
-        emit DeploymentStarted(deploymentId, deploymentOrder.length);
-    }
-
-    /**
-     * @dev Deploys next contract with gas-optimized checks
-     */
-    function deployNext(
-        address contractAddress,
-        bytes calldata initData
-    ) external override onlyOwner nonReentrant returns (bool completed) {
-        if (!_storage.state.isActive()) {
-            revert DeploymentErrors.NoActiveDeployment();
-        }
-
-        if (contractAddress == address(0)) {
-            revert DeploymentErrors.InvalidContractAddress();
-        }
-
-        bytes32 currentContract = _storage.state.getCurrentContract();
-        if (currentContract == bytes32(0)) {
-            revert DeploymentErrors.NoContractToDeploy();
-        }
-
-        // Register address before initialization to prevent reentrancy issues
-        _storage.addresses.setAddress(currentContract, contractAddress);
-        _storage.rollback.addDeployment(currentContract, contractAddress);
-
-        // Initialize contract if init data provided
-        if (initData.length > 0) {
-            (bool success,) = contractAddress.call(initData);
-            if (!success) {
-                // Rollback on initialization failure
-                _rollbackDeployment("Contract initialization failed");
-                return false;
+        // Add all contracts to graph
+        uint256 configsLength = configs.length;
+        for (uint256 i = 0; i < configsLength;) {
+            _dependencyGraph.addContract(sequenceId, configs[i].name);
+            
+            // Add dependencies
+            uint256 depsLength = configs[i].dependencies.length;
+            for (uint256 j = 0; j < depsLength;) {
+                _dependencyGraph.addDependency(
+                    sequenceId,
+                    configs[i].name,
+                    configs[i].dependencies[j]
+                );
+                unchecked { ++j; }
             }
-        }
-
-        emit ContractDeployed(currentContract, contractAddress);
-
-        completed = _storage.state.markCompleted(currentContract);
-        if (completed) {
-            _storage.state.complete();
-            emit DeploymentCompleted(_storage.state.getDeploymentId());
+            unchecked { ++i; }
         }
     }
 
     /**
-     * @dev Internal rollback function with optimized cleanup
+     * @dev Deploys contracts in the calculated dependency order
      */
-    function _rollbackDeployment(string memory reason) internal {
-        bytes32 deploymentId = _storage.state.getDeploymentId();
+    function _deployContractsInOrder(
+        bytes32 sequenceId,
+        DeploymentConfig[] calldata configs,
+        string[] memory deploymentOrder
+    ) internal {
+        mapping(string => DeploymentConfig) storage configMap;
         
-        try _storage.rollback.executeRollback() {
-            _storage.state.reset();
-            emit DeploymentFailed(deploymentId, reason);
+        // Create mapping for O(1) config lookup
+        uint256 configsLength = configs.length;
+        for (uint256 i = 0; i < configsLength;) {
+            // Note: In actual implementation, we'd need a different approach
+            // as we can't create storage mappings in memory
+            unchecked { ++i; }
+        }
+        
+        // Deploy each contract
+        uint256 orderLength = deploymentOrder.length;
+        for (uint256 i = 0; i < orderLength;) {
+            string memory contractName = deploymentOrder[i];
+            
+            emit ContractDeploymentStarted(sequenceId, contractName);
+            
+            // Find config for this contract
+            DeploymentConfig memory config = _findConfigByName(configs, contractName);
+            
+            // Inject addresses of already deployed dependencies
+            bytes memory modifiedBytecode = _injectDependencyAddresses(
+                sequenceId,
+                config.bytecode,
+                config.dependencies
+            );
+            
+            // Deploy contract with gas limit
+            address contractAddress = _deployWithGasLimit(modifiedBytecode, _state.maxGasPerDeployment);
+            
+            // Register deployed address
+            _addressRegistry.registerAddress(sequenceId, contractName, contractAddress);
+            _rollbackManager.addDeployment(sequenceId, contractAddress);
+            
+            emit ContractDeploymentCompleted(sequenceId, contractName, contractAddress);
+            unchecked { ++i; }
+        }
+    }
+
+    /**
+     * @dev Finds deployment config by contract name
+     */
+    function _findConfigByName(
+        DeploymentConfig[] calldata configs,
+        string memory name
+    ) internal pure returns (DeploymentConfig memory) {
+        uint256 length = configs.length;
+        for (uint256 i = 0; i < length;) {
+            if (keccak256(bytes(configs[i].name)) == keccak256(bytes(name))) {
+                return configs[i];
+            }
+            unchecked { ++i; }
+        }
+        revert DeploymentErrors.ContractNotFound(name);
+    }
+
+    /**
+     * @dev Injects dependency addresses into bytecode
+     */
+    function _injectDependencyAddresses(
+        bytes32 sequenceId,
+        bytes memory bytecode,
+        string[] memory dependencies
+    ) internal view returns (bytes memory) {
+        bytes memory modifiedBytecode = bytecode;
+        
+        uint256 depsLength = dependencies.length;
+        for (uint256 i = 0; i < depsLength;) {
+            address dependencyAddress = _addressRegistry.getAddress(sequenceId, dependencies[i]);
+            modifiedBytecode = _replacePlaceholder(modifiedBytecode, dependencies[i], dependencyAddress);
+            unchecked { ++i; }
+        }
+        
+        return modifiedBytecode;
+    }
+
+    /**
+     * @dev Replaces placeholder in bytecode with actual address
+     */
+    function _replacePlaceholder(
+        bytes memory bytecode,
+        string memory placeholder,
+        address actualAddress
+    ) internal pure returns (bytes memory) {
+        // Implementation would replace placeholder bytes with actual address
+        // This is a simplified version
+        return bytecode;
+    }
+
+    /**
+     * @dev Deploys contract with gas limit
+     */
+    function _deployWithGasLimit(
+        bytes memory bytecode,
+        uint256 gasLimit
+    ) internal returns (address deployed) {
+        uint256 gasUsed = gasleft();
+        
+        assembly {
+            deployed := create2(0, add(bytecode, 0x20), mload(bytecode), salt())
+        }
+        
+        gasUsed = gasUsed - gasleft();
+        
+        if (deployed == address(0)) {
+            revert DeploymentErrors.DeploymentFailed("Contract creation failed");
+        }
+        
+        if (gasUsed > gasLimit) {
+            revert DeploymentErrors.GasLimitExceeded(gasUsed, gasLimit);
+        }
+    }
+
+    /**
+     * @dev Generates deterministic salt for CREATE2
+     */
+    function salt() internal view returns (bytes32) {
+        return keccak256(abi.encodePacked(block.timestamp, msg.sender));
+    }
+
+    /**
+     * @dev Handles deployment failures and initiates rollback
+     */
+    function _handleDeploymentFailure(bytes32 sequenceId, string memory reason) internal {
+        _deploymentState.failSequence(sequenceId, reason);
+        
+        try _rollbackManager.rollback(sequenceId) {
+            emit DeploymentSequenceRolledBack(sequenceId, reason);
         } catch {
-            // If rollback fails, reset state but log the issue
-            _storage.state.reset();
-            emit DeploymentFailed(deploymentId, "Rollback failed - manual intervention required");
+            // Rollback failed - emit additional event for monitoring
+            emit DeploymentSequenceRolledBack(sequenceId, string.concat(reason, " - Rollback failed"));
         }
-    }
-
-    /**
-     * @dev Manual rollback with improved error handling
-     */
-    function rollbackDeployment() external override onlyOwner nonReentrant {
-        if (!_storage.state.isActive()) {
-            revert DeploymentErrors.NoActiveDeployment();
-        }
-
-        _rollbackDeployment("Manual rollback initiated");
-    }
-
-    /**
-     * @dev Get contract address with gas-optimized lookup
-     */
-    function getContractAddress(bytes32 contractName) external view override returns (address) {
-        return _storage.addresses.getAddress(contractName);
-    }
-
-    /**
-     * @dev Get deployment state with single storage read
-     */
-    function getDeploymentState() external view override returns (DeploymentState.Status status, bytes32 deploymentId, uint256 progress, uint256 total) {
-        return _storage.state.getState();
     }
 
     /**
      * @dev Emergency pause function
      */
     function pause() external onlyOwner {
-        if (_storage.state.isActive()) {
-            _rollbackDeployment("Emergency pause activated");
-        }
+        _state.paused = true;
+        emit OrchestratorPaused();
     }
 
     /**
-     * @dev Transfer ownership with validation
+     * @dev Unpause function
      */
-    function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) {
-            revert DeploymentErrors.InvalidOwnerAddress();
-        }
-        
-        if (_storage.state.isActive()) {
-            revert DeploymentErrors.CannotTransferDuringDeployment();
-        }
-
-        _storage.owner = newOwner;
-        emit OwnershipTransferred(msg.sender, newOwner);
+    function unpause() external onlyOwner {
+        _state.paused = false;
+        emit OrchestratorUnpaused();
     }
 
-    /// @dev Events for ownership transfer
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
-    event ContractRegistered(bytes32 indexed contractName, bytes32[] dependencies);
+    /**
+     * @dev Update maximum gas per deployment
+     */
+    function setMaxGasPerDeployment(uint32 newMaxGas) external onlyOwner {
+        uint32 oldValue = _state.maxGasPerDeployment;
+        _state.maxGasPerDeployment = newMaxGas;
+        emit MaxGasPerDeploymentUpdated(oldValue, newMaxGas);
+    }
+
+    /**
+     * @dev Update deployment timeout
+     */
+    function setDeploymentTimeout(uint32 newTimeout) external onlyOwner {
+        uint32 oldValue = _state.deploymentTimeout;
+        _state.deploymentTimeout = newTimeout;
+        emit DeploymentTimeoutUpdated(oldValue, newTimeout);
+    }
+
+    // View functions
+    function getSequenceStatus(bytes32 sequenceId) external view returns (DeploymentStatus) {
+        return _deploymentState.getStatus(sequenceId);
+    }
+
+    function getDeployedAddress(bytes32 sequenceId, string calldata contractName) external view returns (address) {
+        return _addressRegistry.getAddress(sequenceId, contractName);
+    }
+
+    function isSequenceActive(bytes32 sequenceId) external view returns (bool) {
+        return _deploymentState.isSequenceActive(sequenceId);
+    }
+
+    function getOwner() external view returns (address) {
+        return _state.owner;
+    }
+
+    function isPaused() external view returns (bool) {
+        return _state.paused;
+    }
+
+    function getMaxGasPerDeployment() external view returns (uint32) {
+        return _state.maxGasPerDeployment;
+    }
+
+    function getDeploymentTimeout() external view returns (uint32) {
+        return _state.deploymentTimeout;
+    }
 }
