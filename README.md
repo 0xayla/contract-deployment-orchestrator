@@ -4,4 +4,4 @@ A Solidity library for managing complex multi-contract deployment sequences with
 
 ## Updates
 
-Commit 19
+Commit 22
